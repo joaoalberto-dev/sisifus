@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ci:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      # The list in GPUI's documentation for the pinned version:
+      # https://github.com/zed-industries/gpui/blob/v0.3.0/docs/src/platforms/linux.md
+      - name: Install the Linux dependencies of GPUI
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
+            libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1
+
+      # Newer versions of Xcode ship the Metal compiler separately, and GPUI needs it.
+      - name: Install the Metal compiler if it is missing
+        if: runner.os == 'macOS'
+        run: xcrun --sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+
+      # Installs the version in rust-toolchain.toml.
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Keep these versions equal to the ones in mise.toml.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.154,cargo-deny@0.22.3
+
+      - run: cargo xtask ci
+
+      # Opening a window needs a display, so the binary is built but not run.
+      - name: Build the desktop binary
+        run: cargo build -p sisifus-ui
