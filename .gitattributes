@@ -8,3 +8,5 @@
 *.jsonl text eol=lf
 *.snap text eol=lf
 Cargo.lock text eol=lf
+# Recorded HTTP responses mix line endings on purpose. Must come last: the last match wins.
+crates/sisifus-providers/tests/fixtures/**/*.http -text

@@ -5,7 +5,8 @@ asks for, returns the results, and repeats until the model gives a final reply. 
 describes the code as it is today. The reasons are in [`docs/adr/`](docs/adr/).
 
 What exists is the skeleton: the complete loop, with a fake provider that plays back a script
-and one harmless tool. No real model is connected.
+and one harmless tool. An adapter for real models exists in `sisifus-providers`, but the binaries do
+not use it yet.
 
 ## Vocabulary
 
