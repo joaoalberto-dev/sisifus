@@ -3,8 +3,7 @@
 Implementations of the `Provider` trait of `sisifus-core`:
 
 - `OpenAiCompatible` talks to services that imitate the Chat Completions API of OpenAI, such as
-  OpenRouter and Ollama. So far it only streams text: a reply with tool calls is an error. The
-  binaries do not use it yet.
+  OpenRouter and Ollama. The binaries do not use it yet.
 - `FakeProvider` plays back a script and makes sessions deterministic.
 
 ## Dependencies
@@ -31,6 +30,7 @@ Implementations of the `Provider` trait of `sisifus-core`:
 - Build every `ProviderError` that contains text from outside in `error.rs`, through
   `Reporter::clean`. It removes the key and control characters.
 - Never log a request. It contains the key and the conversation.
+- Deliver tool calls only when the reply ended well. Half a call must never run.
 - Never skip what cannot be read. A part of the reply would be missing without anyone knowing.
 
 ## Tests
@@ -38,6 +38,15 @@ Implementations of the `Provider` trait of `sisifus-core`:
 `tests/openai_compatible.rs` tests the adapter against a small server inside the test. It listens
 only on this machine: no test may use the network. The recorded responses in `tests/fixtures/` are
 explained in the `README.md` there.
+
+`tests/live.rs` talks to a real service, so CI skips it. Run it after changing the adapter:
+
+```sh
+SISIFUS_LIVE_BASE_URL=http://localhost:11434/v1 SISIFUS_LIVE_MODEL=qwen3:4b \
+  cargo nextest run -p sisifus-providers --run-ignored only
+```
+
+For a service that needs a key, put it in `SISIFUS_LIVE_API_KEY`.
 
 `tests/turn_loop.rs` tests the turn loop of core. Use `FakeStep::Hang` to test cancellation and
 `FakeStep::CutShort` for a lost connection, instead of relying on time.

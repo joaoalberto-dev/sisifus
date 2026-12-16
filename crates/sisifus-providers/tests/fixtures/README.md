@@ -23,10 +23,17 @@ Leave it out for Ollama.
 | `openrouter/context_too_long.http` | `scaledown/toolcall-fast:free`, with the word "word" 130,000 times         |
 | `openrouter/overloaded.http`       | `google/gemma-4-31b-it:free`, when it was overloaded                       |
 | `openrouter/overloaded_with_wait.http` | `z-ai/glm-5.3:free`, when it was overloaded                            |
+| `openrouter/tool_call.http`        | `nvidia/nemotron-3.5-lightning:free`, two calls of `echo` requested, one made |
+| `openrouter/two_tool_calls.http`   | `liquid/lfm-3-1.7b:free`, two calls of `echo`                              |
+| `openrouter/reply_to_tool_result.http` | the same as `tool_call.http`, with two calls and their results in the history |
+| `ollama/tool_call.http`            | `qwen3:4b`, one call of `echo`                                             |
+| `ollama/reply_to_tool_result.http` | the same, with the call and its result in the history                      |
+| `ollama/no_tools.http`             | `dolphin-llama3:8b`, which does not support tools, with the tool `echo`    |
+| `ollama/invalid_arguments.http`    | a history with a tool call whose arguments are not an object               |
 | `ollama/text.http`                 | `qwen3:4b`, "Say hello in one short sentence."                             |
 | `ollama/unknown_model.http`        | the model `does-not-exist`                                                 |
 
-Every request has `"stream": true` and one user message.
+Every request has `"stream": true` and, unless the table says otherwise, only one user message.
 
 ## What was changed
 

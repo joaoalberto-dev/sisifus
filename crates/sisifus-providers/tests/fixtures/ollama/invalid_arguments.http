@@ -1,0 +1,4 @@
+HTTP/1.1 400 Bad Request
+Content-Type: application/json; charset=utf-8
+
+{"error":{"message":"invalid tool call arguments","type":"invalid_request_error","param":null,"code":null}}
