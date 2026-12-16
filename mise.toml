@@ -1,2 +1,5 @@
+# Rust is deliberately absent: mise would export RUSTUP_TOOLCHAIN, which overrides
+# rust-toolchain.toml. That file is the only place the Rust version is set.
 [tools]
-rust = "stable"
+cargo-deny = "0.22.3"
+cargo-nextest = "0.9.154"
