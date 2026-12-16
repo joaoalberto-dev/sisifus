@@ -7,6 +7,7 @@ mod error;
 mod request;
 mod response;
 mod settings;
+mod tool_calls;
 
 use std::{sync::Arc, time::SystemTime};
 

@@ -13,3 +13,7 @@ rate limit reached: google/gemma-4-31b-it:free is temporarily rate-limited upstr
 rate limit reached, try again in 5 s: z-ai/glm-5.3:free is temporarily rate-limited upstream. Please retry shortly, or add your own provider key to use your own limits: https://openrouter.ai/workspaces/default/byok
 
 the provider cannot serve this model: model 'does-not-exist' not found
+
+the provider rejected the request: registry.ollama.ai/library/dolphin-llama3:8b does not support tools
+
+the provider rejected the request: invalid tool call arguments

@@ -17,7 +17,9 @@ use std::{
 
 use futures::{StreamExt, future::join};
 use serde_json::json;
-use sisifus_core::{Message, Provider, ProviderError, ProviderEvent, ProviderRequest};
+use sisifus_core::{
+    Message, Provider, ProviderError, ProviderEvent, ProviderRequest, ToolCall, ToolCallId,
+};
 use sisifus_providers::{OpenAiCompatible, OpenAiCompatibleSettings};
 use support::Server;
 
@@ -25,6 +27,8 @@ type Event = Result<ProviderEvent, ProviderError>;
 
 const KEY: &str = "sk-very-secret";
 const TEXT: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n";
+const HALF_CALL: &str = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\",\
+    \"function\":{\"name\":\"echo\",\"arguments\":\"{\"}}]}}]}\n\n";
 const STOP: &str = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
 
 macro_rules! recording {
@@ -99,6 +103,56 @@ async fn recorded_replies_of_both_services_are_understood() {
 }
 
 #[tokio::test]
+async fn recorded_tool_calls_of_both_services_are_understood() {
+    let reasoning = Ok(ProviderEvent::ReasoningStarted);
+    let call = |id: &str, text: &str| {
+        Ok(ProviderEvent::ToolCall(ToolCall {
+            id: ToolCallId::new(id),
+            name: "echo".into(),
+            arguments: json!({"text": text}),
+        }))
+    };
+
+    assert_eq!(
+        ask_for(recording!("ollama/tool_call")).await,
+        [reasoning.clone(), call("call_o4vusmgg", "hello"), COMPLETED]
+    );
+    assert_eq!(
+        ask_for(recording!("openrouter/tool_call")).await,
+        [
+            reasoning.clone(),
+            call("call-baf537b9-7ba6-4632-b565-213d0b2b926c", "one"),
+            COMPLETED
+        ]
+    );
+    assert_eq!(
+        ask_for(recording!("openrouter/two_tool_calls")).await,
+        [
+            reasoning,
+            call("call_5c3168e8552541b6b9254f46", "one"),
+            call("call_48851b0484e147d8a7e0953d", "two"),
+            COMPLETED
+        ]
+    );
+}
+
+#[tokio::test]
+async fn recorded_replies_to_a_tool_result_are_understood() {
+    for recording in [
+        recording!("openrouter/reply_to_tool_result"),
+        recording!("ollama/reply_to_tool_result"),
+    ] {
+        let events = ask_for(recording).await;
+
+        assert_eq!(events.last(), Some(&COMPLETED));
+        let mut texts = events
+            .iter()
+            .filter(|event| matches!(event, Ok(ProviderEvent::TextDelta(_))));
+        assert!(texts.next().is_some(), "{events:?}");
+    }
+}
+
+#[tokio::test]
 async fn recorded_errors_are_explained() {
     let mut errors = Vec::new();
     for response in [
@@ -108,6 +162,8 @@ async fn recorded_errors_are_explained() {
         recording!("openrouter/overloaded"),
         recording!("openrouter/overloaded_with_wait"),
         recording!("ollama/unknown_model"),
+        recording!("ollama/no_tools"),
+        recording!("ollama/invalid_arguments"),
     ] {
         errors.push(error_for(response).await.to_string());
     }
@@ -190,6 +246,22 @@ async fn dropping_the_stream_closes_the_connection() {
         connection
     })
     .await;
+    drop(stream);
+    connection.wait_until_closed().await;
+
+    // In the middle of a tool call, which gives no event.
+    let mut stream = provider.stream(request());
+    let connection = tokio::select! {
+        event = stream.next() => panic!("the call is incomplete, but got {event:?}"),
+        connection = async {
+            let mut connection = server.accept().await;
+            connection.start_stream().await;
+            connection.write(HALF_CALL).await;
+            // Long enough for the client to read it.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            connection
+        } => connection,
+    };
     drop(stream);
     connection.wait_until_closed().await;
 }

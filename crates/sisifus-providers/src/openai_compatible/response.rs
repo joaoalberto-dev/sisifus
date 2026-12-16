@@ -6,7 +6,10 @@ use serde_json::Value;
 use sisifus_core::{Notice, ProviderError, ProviderEvent};
 use sse_stream::SseStream;
 
-use super::error::{Failure, Reporter};
+use super::{
+    error::{Failure, Reporter},
+    tool_calls::{self, Fragment, PartialCall},
+};
 
 type Event = Result<ProviderEvent, ProviderError>;
 
@@ -52,6 +55,8 @@ where
 struct Reply {
     reporter: Arc<Reporter>,
     reasoned: bool,
+    /// Kept until the reply ends, because half a call must never run.
+    calls: Vec<PartialCall>,
     finish_reason: Option<String>,
     ended: bool,
 }
@@ -61,6 +66,7 @@ impl Reply {
         Self {
             reporter,
             reasoned: false,
+            calls: Vec::new(),
             finish_reason: None,
             ended: false,
         }
@@ -92,12 +98,8 @@ impl Reply {
             self.reasoned = true;
             events.push(ProviderEvent::ReasoningStarted);
         }
-        if delta.tool_calls.is_some_and(|calls| !calls.is_empty()) {
-            // Step 4 of docs/plans/0001-real-provider.md. Ignoring the call would look like
-            // an empty reply.
-            return Err(ProviderError::InvalidResponse(
-                "tool calls are not supported yet".into(),
-            ));
+        for fragment in delta.tool_calls.into_iter().flatten() {
+            tool_calls::add(&mut self.calls, fragment);
         }
         if let Some(text) = delta.content.filter(|text| !text.is_empty()) {
             events.push(ProviderEvent::TextDelta(text));
@@ -121,7 +123,9 @@ impl Reply {
     /// Ends the reply, with or without `[DONE]`.
     fn end(&mut self) -> Result<Vec<ProviderEvent>, ProviderError> {
         self.ended = true;
-        let notice = match self.finish_reason.as_deref() {
+        let calls = std::mem::take(&mut self.calls);
+        let mut events = Vec::new();
+        match self.finish_reason.as_deref() {
             None => {
                 return Err(ProviderError::StreamInterrupted(
                     "the stream ended before the reply was complete".into(),
@@ -132,20 +136,25 @@ impl Reply {
                     "the server reported an error without saying why".into(),
                 ));
             }
-            Some("stop") => None,
-            Some("length") => Some(Notice::ReplyTruncated),
-            Some("content_filter") => Some(Notice::ReplyFiltered),
-            Some(other) => {
-                let reason = self.reporter.clean(other);
-                tracing::warn!(reason, "unknown reason for the end of a reply");
-                None
+            Some("length") if !calls.is_empty() => {
+                // Which call was cut cannot be known, so none may run.
+                return Err(ProviderError::InvalidResponse(
+                    "the reply reached its length limit during a tool call".into(),
+                ));
             }
-        };
-        let notice = notice.map(ProviderEvent::Notice);
-        Ok(notice
-            .into_iter()
-            .chain([ProviderEvent::Completed])
-            .collect())
+            Some("length") => events.push(ProviderEvent::Notice(Notice::ReplyTruncated)),
+            // Calls in a reply that was stopped may be incomplete too.
+            Some("content_filter") => events.push(ProviderEvent::Notice(Notice::ReplyFiltered)),
+            Some(reason) => {
+                if !matches!(reason, "stop" | "tool_calls") {
+                    let reason = self.reporter.clean(reason);
+                    tracing::warn!(reason, "unknown reason for the end of a reply");
+                }
+                events = tool_calls::finish(calls)?;
+            }
+        }
+        events.push(ProviderEvent::Completed);
+        Ok(events)
     }
 }
 
@@ -166,7 +175,7 @@ struct Delta {
     content: Option<String>,
     reasoning: Option<String>,
     reasoning_details: Option<Vec<IgnoredAny>>,
-    tool_calls: Option<Vec<IgnoredAny>>,
+    tool_calls: Option<Vec<Fragment>>,
 }
 
 impl Delta {
@@ -185,6 +194,7 @@ mod tests {
 
     use futures::FutureExt;
     use serde_json::json;
+    use sisifus_core::{ToolCall, ToolCallId};
 
     use super::*;
 
@@ -241,6 +251,8 @@ mod tests {
         for recording in [
             include_str!("../../tests/fixtures/openrouter/text.http"),
             include_str!("../../tests/fixtures/ollama/text.http"),
+            include_str!("../../tests/fixtures/openrouter/two_tool_calls.http"),
+            include_str!("../../tests/fixtures/ollama/tool_call.http"),
         ] {
             let (_, body) = recording.split_once("\r\n\r\n").unwrap();
             let whole = play(vec![body.as_bytes()]);
@@ -308,6 +320,77 @@ mod tests {
         }
     }
 
+    /// An event with fragments of tool calls.
+    fn fragments(fragments: &Value) -> String {
+        let chunk = json!({"choices": [{"delta": {"tool_calls": fragments}}]});
+        format!("data: {chunk}\n\n")
+    }
+
+    fn whole_call() -> String {
+        fragments(&json!([
+            {"index": 0, "id": "a", "function": {"name": "echo", "arguments": "{}"}}
+        ]))
+    }
+
+    #[test]
+    fn a_tool_call_is_delivered_when_the_reply_ends() {
+        let call = Ok(ProviderEvent::ToolCall(ToolCall {
+            id: ToolCallId::new("a"),
+            name: "echo".into(),
+            arguments: json!({}),
+        }));
+
+        // Some services say "stop", and others may invent their own reason.
+        for reason in ["tool_calls", "stop", "something new"] {
+            let body = whole_call() + &delta("text after the call") + &finish(reason);
+            assert_eq!(
+                play(vec![body.as_bytes()]),
+                [text("text after the call"), call.clone(), COMPLETED],
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tool_call_in_an_incomplete_reply_is_never_delivered() {
+        let cases = [
+            (
+                finish("length"),
+                vec![Err(ProviderError::InvalidResponse(
+                    "the reply reached its length limit during a tool call".into(),
+                ))],
+            ),
+            (
+                finish("content_filter"),
+                vec![Ok(ProviderEvent::Notice(Notice::ReplyFiltered)), COMPLETED],
+            ),
+            (
+                String::new(),
+                vec![Err(ProviderError::StreamInterrupted(
+                    "the stream ended before the reply was complete".into(),
+                ))],
+            ),
+            (
+                "data: {\"error\": \"why\"}\n\n".into(),
+                vec![Err(ProviderError::ProviderUnavailable("why".into()))],
+            ),
+        ];
+
+        for (end, expected) in cases {
+            assert_eq!(play(vec![(whole_call() + &end).as_bytes()]), expected);
+        }
+    }
+
+    #[test]
+    fn one_broken_tool_call_stops_all_of_them() {
+        let body = whole_call() + &fragments(&json!([{"index": 1}])) + &finish("tool_calls");
+
+        assert!(matches!(
+            play(vec![body.as_bytes()])[..],
+            [Err(ProviderError::InvalidResponse(_))]
+        ));
+    }
+
     #[test]
     fn a_reply_without_a_reason_to_end_was_interrupted() {
         for mark in ["data: [DONE]\n\n", ""] {
@@ -328,7 +411,7 @@ mod tests {
             b"data: {\"choices\": 1}\n\n",
             b"data: 1\n\n",
             b"data: \xff\n\n",
-            b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{}]}}]}\n\n",
+            b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[1]}}]}\n\n",
         ];
 
         for broken in broken {
