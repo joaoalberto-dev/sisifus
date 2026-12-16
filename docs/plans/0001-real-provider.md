@@ -980,7 +980,9 @@ It produces no pull request, only corrections to this plan.
    in steps 3, 4 and 9, with the commands of section 8.2.
 2. **Done on 2026-12-16:** `cargo deny check` with all the crates of section 6, in a copy of the repository. It passes
    without exceptions.
-3. **To do:** a build on Windows and macOS with the new dependencies, in CI, on a branch that is then discarded.
+3. **Done on 2026-12-16:** `cargo xtask ci` with the new crates on Windows, macOS and Linux, in CI, on a branch that was
+   then deleted. Two temporary tests also passed on the three: one built an HTTPS client, and the other replaced a file
+   as section 4.3 describes.
 
 ### Pull requests
 
@@ -1036,7 +1038,6 @@ Steps 8, 9 and 10 can be done in any order after step 7. The last of them delete
 
 | Question | Where | Consequence |
 | --- | --- | --- |
-| Does it build on Windows and macOS without other tools? | preparation | If not, document the requirement, or use `rustls` with the library `ring`. |
 | Does a free 429 of the account bring `X-RateLimit-Reset` in milliseconds? Does the daily limit do the same? | when it first happens | If there is no usable time, the daily limit costs 4 useless attempts, 15 seconds in all, and the message cannot say how long to wait. |
 | Do models such as Claude or GLM refuse a tool result without the earlier reasoning? Claude is paid, and GLM was overloaded. | when someone uses one | If they do, the extra field of section 4.7. |
 
@@ -1084,4 +1085,5 @@ Consulted on 2026-12-15 and 2026-12-16.
 | OpenCode's source, branch `dev` of <https://github.com/anomalyco/opencode>: `packages/core/src/credential/sql.ts`, `packages/core/src/database/database.ts` | Keys in a SQLite table, in a file with mode 0600 |
 | crates.io, and the source of `reqwest` 0.13.5, `hyper-util` 0.1.22, `rustls` 0.23.49, `aws-lc-sys` 0.48.0, `sse-stream` 0.3.0, `secrecy` 0.10.3, `toml` 1.2.3, `tempfile` 3.27.0, `rpassword` 7.5.5, `async-openai` 0.43.0 and `genai` 0.7.7 | Versions, licenses, features, timeouts, proxies, automatic retries, prebuilt objects, file modes, what errors and `Debug` show |
 | `cargo deny check` 0.22.3 on a copy of the repository with the new crates | Advisories, licenses, sources and banned crates pass |
+| One run of the project's CI with the new crates, on Windows, macOS and Linux | They build, link and start on the three systems |
 | A build of a small program with `reqwest`, `sse-stream`, `secrecy` and `toml`, on Linux under WSL | It needs a C compiler and not CMake |
