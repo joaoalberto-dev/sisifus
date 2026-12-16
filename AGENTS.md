@@ -25,6 +25,7 @@ and CI runs the same command on three systems. `README.md` says how to install w
 | `crates/sisifus-providers` | Implementations of `Provider`: Chat Completions and a fake.  |
 | `crates/sisifus-tools`     | Tool registry, permission policies and tools.                |
 | `crates/sisifus-store`     | Session log on disk.                                         |
+| `crates/sisifus-config`    | Configuration file. Builds the chosen provider.              |
 | `crates/sisifus-platform`  | Everything that differs between operating systems.           |
 | `crates/sisifus-cli`       | Headless binary.                                             |
 | `crates/sisifus-ui`        | Desktop binary.                                              |

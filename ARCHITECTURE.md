@@ -5,8 +5,8 @@ asks for, returns the results, and repeats until the model gives a final reply. 
 describes the code as it is today. The reasons are in [`docs/adr/`](docs/adr/).
 
 What exists is the skeleton: the complete loop, with a fake provider that plays back a script
-and one harmless tool. An adapter for real models exists in `sisifus-providers`, but the binaries do
-not use it yet.
+and one harmless tool. An adapter for real models exists in `sisifus-providers`, and `sisifus-config`
+reads its configuration, but the binaries do not use either yet.
 
 ## Vocabulary
 
@@ -24,11 +24,13 @@ not use it yet.
         └─────────┬─────────┘
                   │ use all crates below
      ┌────────────┼─────────────┐
+   config         │             │           reads the configuration, builds a provider
+     │            │             │
  providers      tools         store         implement the traits of core
      │            │ ╲           │ ╲
      │            │  ╲──────────│──╲──▶ platform     OS differences
-     └────────────┼─────────────┘                    (may be used by tools, store,
-                  ▼                                   cli and ui)
+     └────────────┼─────────────┘                    (may be used by config, tools,
+                  ▼                                   store, cli and ui)
                 core                        types, events, turn loop
 ```
 
@@ -38,6 +40,7 @@ not use it yet.
 | ------------------------------------ | --------------------------------------------- |
 | Types, events, turn loop             | `sisifus-core`                                |
 | Talking to models                    | `sisifus-providers`                           |
+| Configuration file                   | `sisifus-config`                              |
 | Tools and permission policies        | `sisifus-tools`                               |
 | Asking the policy before each call   | `sisifus-core`, `Session::handle_tool_call`   |
 | File format of sessions              | `sisifus-store`                               |

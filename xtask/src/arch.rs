@@ -17,11 +17,16 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("sisifus-providers", &[CORE]),
     ("sisifus-tools", &[CORE, "sisifus-platform"]),
     ("sisifus-store", &[CORE, "sisifus-platform"]),
+    (
+        "sisifus-config",
+        &[CORE, "sisifus-platform", "sisifus-providers"],
+    ),
     ("sisifus-cli", BINARY_DEPENDENCIES),
     ("sisifus-ui", BINARY_DEPENDENCIES),
 ];
 const BINARY_DEPENDENCIES: &[&str] = &[
     CORE,
+    "sisifus-config",
     "sisifus-platform",
     "sisifus-providers",
     "sisifus-store",

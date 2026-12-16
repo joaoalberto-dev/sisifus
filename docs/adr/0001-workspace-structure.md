@@ -16,7 +16,7 @@ understands, and `cargo metadata` exposes them to a script.
 
 ## Decision
 
-Seven crates in `crates/`, plus `xtask` for automation. An arrow means "may depend on":
+Eight crates in `crates/`, plus `xtask` for automation. An arrow means "may depend on":
 
 | Crate               | May depend on                  |
 | ------------------- | ------------------------------ |
@@ -25,6 +25,7 @@ Seven crates in `crates/`, plus `xtask` for automation. An arrow means "may depe
 | `sisifus-providers` | core                           |
 | `sisifus-tools`     | core, platform                 |
 | `sisifus-store`     | core, platform                 |
+| `sisifus-config`    | core, platform, providers      |
 | `sisifus-cli`       | all of the above               |
 | `sisifus-ui`        | all of the above               |
 
@@ -50,6 +51,7 @@ Every crate has an `AGENTS.md` that states its responsibility and limits, enforc
   twice, and types of one copy do not match the other in unit tests.
 - **A shared crate for what `cli` and `ui` have in common.** They share about ten lines that
   assemble a session. That does not justify a crate yet.
+  [ADR 0010](0010-configuration-file.md) adds one for the configuration, which is much more than that.
 
 ## Consequences
 

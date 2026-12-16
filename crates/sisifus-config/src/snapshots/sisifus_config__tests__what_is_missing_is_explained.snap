@@ -1,0 +1,18 @@
+---
+source: crates/sisifus-config/src/tests.rs
+expression: "errors.join(\"\\n\\n\")"
+---
+config.toml has no provider with that id. Available: cloud, local.
+
+No model selected for provider "local". Set default_model in config.toml.
+
+No model selected for provider "local". Set default_model in config.toml.
+
+Provider "cloud" needs a key. Save it with "sisifus-cli auth set cloud", or set the environment variable CLOUD_KEY.
+
+Provider "cloud" needs a key. Save it with "sisifus-cli auth set cloud", or set the environment variable CLOUD_KEY.
+
+The key of provider "cloud" is not valid: it has characters that cannot be sent. It came from the environment variable CLOUD_KEY.
+
+No model selected for provider "openrouter". Set default_model in config.toml.
+Provider "openrouter" needs a key. Save it with "sisifus-cli auth set openrouter", or set the environment variable OPENROUTER_API_KEY.
