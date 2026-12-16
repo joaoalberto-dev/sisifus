@@ -1,0 +1,25 @@
+---
+source: crates/sisifus-cli/src/main.rs
+expression: "std::fs::read_to_string(log.path()).unwrap()"
+---
+{"schema_version":1,"event":{"type":"user_message","turn_id":1,"text":"Hello!"}}
+{"schema_version":1,"event":{"type":"assistant_delta","turn_id":1,"text":"Let "}}
+{"schema_version":1,"event":{"type":"assistant_delta","turn_id":1,"text":"me "}}
+{"schema_version":1,"event":{"type":"assistant_delta","turn_id":1,"text":"call "}}
+{"schema_version":1,"event":{"type":"assistant_delta","turn_id":1,"text":"a "}}
+{"schema_version":1,"event":{"type":"assistant_delta","turn_id":1,"text":"tool. "}}
+{"schema_version":1,"event":{"type":"assistant_message","turn_id":1,"text":"Let me call a tool. "}}
+{"schema_version":1,"event":{"type":"tool_call_requested","turn_id":1,"call":{"id":"call-1","name":"echo","arguments":{"text":"hello from the echo tool"}}}}
+{"schema_version":1,"event":{"type":"tool_call_decision","turn_id":1,"call_id":"call-1","decision":{"decision":"allow"}}}
+{"schema_version":1,"event":{"type":"tool_result","turn_id":1,"call_id":"call-1","outcome":{"status":"success","output":"hello from the echo tool"}}}
+{"schema_version":1,"event":{"type":"assistant_delta","turn_id":1,"text":"The "}}
+{"schema_version":1,"event":{"type":"assistant_delta","turn_id":1,"text":"tool "}}
+{"schema_version":1,"event":{"type":"assistant_delta","turn_id":1,"text":"answered, "}}
+{"schema_version":1,"event":{"type":"assistant_delta","turn_id":1,"text":"so "}}
+{"schema_version":1,"event":{"type":"assistant_delta","turn_id":1,"text":"this "}}
+{"schema_version":1,"event":{"type":"assistant_delta","turn_id":1,"text":"scripted "}}
+{"schema_version":1,"event":{"type":"assistant_delta","turn_id":1,"text":"turn "}}
+{"schema_version":1,"event":{"type":"assistant_delta","turn_id":1,"text":"is "}}
+{"schema_version":1,"event":{"type":"assistant_delta","turn_id":1,"text":"complete."}}
+{"schema_version":1,"event":{"type":"assistant_message","turn_id":1,"text":"The tool answered, so this scripted turn is complete."}}
+{"schema_version":1,"event":{"type":"turn_finished","turn_id":1,"outcome":"completed"}}
