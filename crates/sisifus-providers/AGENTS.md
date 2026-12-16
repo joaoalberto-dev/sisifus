@@ -1,7 +1,11 @@
 # sisifus-providers
 
-Implementations of the `Provider` trait of `sisifus-core`. Today there is only `FakeProvider`,
-which plays back a script and makes sessions deterministic.
+Implementations of the `Provider` trait of `sisifus-core`:
+
+- `OpenAiCompatible` talks to services that imitate the Chat Completions API of OpenAI, such as
+  OpenRouter and Ollama. So far it only streams text: a reply with tool calls is an error. The
+  binaries do not use it yet.
+- `FakeProvider` plays back a script and makes sessions deterministic.
 
 ## Dependencies
 
@@ -21,7 +25,19 @@ which plays back a script and makes sessions deterministic.
 - Send tool results in the field that the API reserves for them, never as text from the user. See
   `docs/adr/0005-tool-permissions.md`.
 
+## Patterns of `OpenAiCompatible`
+
+- Never ask which service is on the other side. See `docs/adr/0009-one-chat-completions-adapter.md`.
+- Build every `ProviderError` that contains text from outside in `error.rs`, through
+  `Reporter::clean`. It removes the key and control characters.
+- Never log a request. It contains the key and the conversation.
+- Never skip what cannot be read. A part of the reply would be missing without anyone knowing.
+
 ## Tests
+
+`tests/openai_compatible.rs` tests the adapter against a small server inside the test. It listens
+only on this machine: no test may use the network. The recorded responses in `tests/fixtures/` are
+explained in the `README.md` there.
 
 `tests/turn_loop.rs` tests the turn loop of core. Use `FakeStep::Hang` to test cancellation and
 `FakeStep::CutShort` for a lost connection, instead of relying on time.

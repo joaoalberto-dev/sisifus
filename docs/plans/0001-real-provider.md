@@ -149,6 +149,7 @@ impl OpenAiCompatible {
 pub enum SettingsError {
     BaseUrl(&'static str),
     Header(&'static str),
+    IdleTimeout,
     Key,
     UnencryptedKey,
     Client(String),

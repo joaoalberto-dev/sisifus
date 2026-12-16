@@ -2,8 +2,8 @@
 
 Sisifus is an AI harness written in Rust: a loop that talks to a language model and runs the
 tools the model requests, with a desktop interface built on GPUI. It runs on Windows, macOS and
-Linux. Today it is a skeleton: the loop is complete, the provider is fake and the only tool
-echoes its input.
+Linux. Today it is a skeleton: the loop is complete, the binaries use a fake provider and the only
+tool echoes its input.
 
 Read [`ARCHITECTURE.md`](ARCHITECTURE.md) before your first change, and the `AGENTS.md` of the
 crate you are changing.
@@ -22,7 +22,7 @@ and CI runs the same command on three systems. `README.md` says how to install w
 | Path                       | Responsibility                                               |
 | -------------------------- | ------------------------------------------------------------ |
 | `crates/sisifus-core`      | Types, events and the turn loop. No I/O.                     |
-| `crates/sisifus-providers` | Implementations of `Provider`. Today only a fake one.        |
+| `crates/sisifus-providers` | Implementations of `Provider`: Chat Completions and a fake.  |
 | `crates/sisifus-tools`     | Tool registry, permission policies and tools.                |
 | `crates/sisifus-store`     | Session log on disk.                                         |
 | `crates/sisifus-platform`  | Everything that differs between operating systems.           |
