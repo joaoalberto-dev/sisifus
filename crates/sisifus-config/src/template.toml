@@ -1,0 +1,43 @@
+# Version of this file's format. Required.
+schema_version = 1
+
+# The provider used when no other is chosen. Must be the id of one below.
+default_provider = "openrouter"
+
+[[providers]]
+# A name of your choice: up to 32 lowercase letters, digits, "-" and "_".
+id = "openrouter"
+# How to talk to it. The only kind so far.
+kind = "openai_compatible"
+# Everything before "/chat/completions".
+base_url = "https://openrouter.ai/api/v1"
+# This provider needs a key. Save it with: sisifus-cli auth set openrouter
+# If this environment variable exists, it is used instead. Never write the key here.
+api_key = { env = "OPENROUTER_API_KEY" }
+# The model to use. Free ones: https://openrouter.ai/models?q=free
+default_model = ""
+
+# Extra HTTP headers. Do not put secrets here.
+# headers = { "X-OpenRouter-Title" = "Sisifus" }
+# How long to wait without receiving anything.
+# idle_timeout_seconds = 120
+
+# Corrects what the service says about a model. Only id is required.
+# [[providers.models]]
+# id = "vendor/model"
+# Set to false if the service answers that the model does not support tools.
+# tools = true
+# Set to false only if the service cannot return tool calls while streaming.
+# tool_call_streaming = true
+# vision = false
+# context_window = 32768
+
+[[providers]]
+id = "ollama"
+kind = "openai_compatible"
+base_url = "http://127.0.0.1:11434/v1"
+# No api_key: a local Ollama does not need one.
+# See the installed models with: ollama list
+default_model = ""
+# Loading a model into memory can take minutes before the first byte.
+idle_timeout_seconds = 300

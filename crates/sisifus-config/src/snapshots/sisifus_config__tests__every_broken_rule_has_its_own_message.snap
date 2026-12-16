@@ -1,0 +1,16 @@
+---
+source: crates/sisifus-config/src/tests.rs
+expression: "errors.join(\"\\n\")"
+---
+config.toml uses schema version 2, but this program only understands version 1.
+config.toml: default_provider must be the id of one of the providers.
+config.toml: there must be at least one [[providers]].
+config.toml, provider 2: another provider has the same id.
+config.toml, provider 2: id must have 1 to 32 characters: lowercase letters, digits, "-" and "_".
+config.toml, provider 1: api_key.env must be the name of an environment variable, made of uppercase letters, digits and "_". It is not the place for the key itself.
+config.toml, provider 1: base_url must start with https:// to send a key to another computer.
+config.toml, provider 1: base_url must start with http:// or https://.
+config.toml, provider 2: idle_timeout_seconds must be greater than zero.
+config.toml, provider 2: headers must not set authorization, host, accept, content-type or content-length.
+config.toml, provider 2: the id of a model must not be empty.
+config.toml, provider 2: two models have the same id.
