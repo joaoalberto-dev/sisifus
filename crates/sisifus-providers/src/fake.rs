@@ -46,7 +46,7 @@ struct State {
 
 impl FakeProvider {
     /// Plays each reply once. Requests beyond the script fail with
-    /// [`ProviderError::Unavailable`].
+    /// [`ProviderError::ProviderUnavailable`].
     pub fn new(replies: Vec<Vec<FakeStep>>) -> Self {
         Self {
             replies,
@@ -105,7 +105,7 @@ impl FakeProvider {
             index %= self.replies.len();
         }
         let Some(reply) = self.replies.get(index) else {
-            return vec![Playback::Item(Err(ProviderError::Unavailable(
+            return vec![Playback::Item(Err(ProviderError::ProviderUnavailable(
                 "the fake provider has no scripted reply left".into(),
             )))];
         };

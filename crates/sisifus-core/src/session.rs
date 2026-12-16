@@ -181,7 +181,11 @@ impl Session {
             };
             match next {
                 None => return Ok(Reply::Cancelled),
-                Some(None) => return Ok(Reply::Failed(ProviderError::IncompleteStream)),
+                Some(None) => {
+                    return Ok(Reply::Failed(ProviderError::StreamInterrupted(
+                        "the stream ended before the reply was complete".into(),
+                    )));
+                }
                 Some(Some(Err(error))) => return Ok(Reply::Failed(error)),
                 Some(Some(Ok(ProviderEvent::TextDelta(delta)))) => {
                     text.push_str(&delta);
