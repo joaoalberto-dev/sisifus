@@ -4,12 +4,14 @@ A feature that takes more than one small pull request starts as a plan in this d
 written and reviewed before the code. Finding a wrong assumption in a page of text is cheaper
 than finding it in an implementation.
 
-There are no plans yet.
+Current plans:
+
+- [0001: a real model provider](0001-real-provider.md)
 
 ## Writing a plan
 
-Create `docs/plans/<short-title>.md`. Whoever implements it may be a person or an agent with no
-other context, so the plan must be complete on its own. It contains:
+Create `docs/plans/NNNN-short-title.md`, with the next free number. Whoever implements it may be
+a person or an agent with no other context, so the plan must be complete on its own. It contains:
 
 - **Goal:** what a user can do afterwards, and why it matters.
 - **Current state:** the files and types involved, as they are now.
