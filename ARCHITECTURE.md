@@ -6,7 +6,7 @@ describes the code as it is today. The reasons are in [`docs/adr/`](docs/adr/).
 
 What exists is the skeleton: the complete loop, with a fake provider that plays back a script
 and one harmless tool. An adapter for real models exists in `sisifus-providers`, and `sisifus-config`
-reads its configuration, but the binaries do not use either yet.
+reads its configuration and keeps its keys, but the binaries do not use either yet.
 
 ## Vocabulary
 
@@ -34,17 +34,18 @@ reads its configuration, but the binaries do not use either yet.
                 core                        types, events, turn loop
 ```
 
-`cargo xtask check-arch` enforces these directions. Today only the binaries use `platform`.
+`cargo xtask check-arch` enforces these directions. Today `tools` and `store` do not use
+`platform` yet.
 
 | Concern                              | Where it lives                                |
 | ------------------------------------ | --------------------------------------------- |
 | Types, events, turn loop             | `sisifus-core`                                |
 | Talking to models                    | `sisifus-providers`                           |
-| Configuration file                   | `sisifus-config`                              |
+| Configuration file, saved keys       | `sisifus-config`                              |
 | Tools and permission policies        | `sisifus-tools`                               |
 | Asking the policy before each call   | `sisifus-core`, `Session::handle_tool_call`   |
 | File format of sessions              | `sisifus-store`                               |
-| Directories, shell                   | `sisifus-platform`                            |
+| Directories, private files, shell    | `sisifus-platform`                            |
 | Colors and sizes                     | `sisifus-ui`, `theme.rs`                      |
 | Keyboard shortcuts                   | `sisifus-ui`, `actions.rs`                    |
 | Automated checks                     | `xtask`                                       |

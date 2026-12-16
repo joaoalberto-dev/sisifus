@@ -2,6 +2,7 @@ use std::{error::Error, time::Duration};
 
 use futures::FutureExt;
 use sisifus_core::{ModelCapabilities, Support};
+use tempfile::TempDir;
 
 use super::*;
 
@@ -28,7 +29,12 @@ base_url = "http://127.0.0.1:11434/v1"
 fn parse(text: &str) -> Result<Config, ConfigError> {
     let path = PathBuf::from("config.toml");
     let file = file::parse(text, &path)?;
-    Ok(Config { path, file })
+    Ok(Config {
+        path,
+        file,
+        // Nothing is ever written there, so there are no saved keys.
+        credentials: Credentials::new(Path::new("does-not-exist")),
+    })
 }
 
 fn replaced(from: &str, to: &str) -> String {
@@ -333,16 +339,90 @@ fn the_settings_of_the_file_reach_the_adapter() {
 
 #[test]
 fn creating_never_overwrites_a_file_that_appeared_in_the_meantime() {
-    // Cargo offers its scratch space only to the tests in `tests/`, which cannot reach this
-    // function.
-    let name = format!("sisifus-config-test-{}.toml", std::process::id());
-    let path = std::env::temp_dir().join(name);
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join(FILE_NAME);
     fs::write(&path, "mine").unwrap();
 
-    let result = create(&path);
-    let content = fs::read_to_string(&path).unwrap();
-    fs::remove_file(&path).unwrap();
+    create(&path).unwrap();
 
-    result.unwrap();
-    assert_eq!(content, "mine");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "mine");
+}
+
+/// Which key a provider gets, and from where.
+fn find_key(
+    config: &Config,
+    provider: usize,
+    environment: impl Fn(&str) -> Option<OsString>,
+) -> Option<(String, KeyOrigin)> {
+    config
+        .find_key(&config.file.providers[provider], environment)
+        .unwrap()
+        .map(|(key, origin)| (key.expose_secret().into(), origin))
+}
+
+#[test]
+fn the_environment_variable_wins_over_a_saved_key() {
+    let directory = TempDir::new().unwrap();
+    let mut config = parse(FILE).unwrap();
+    config.credentials = Credentials::new(directory.path());
+    config.save_key("cloud", &"saved".into()).unwrap();
+    let from_variable = Some((
+        "from variable".into(),
+        KeyOrigin::Environment("CLOUD_KEY".into()),
+    ));
+
+    assert_eq!(
+        find_key(&config, 0, variable("CLOUD_KEY", "from variable")),
+        from_variable
+    );
+    for environment in [variable("CLOUD_KEY", " "), variable("OTHER", "x")] {
+        assert_eq!(
+            find_key(&config, 0, environment),
+            Some(("saved".into(), KeyOrigin::Saved))
+        );
+    }
+
+    // A damaged file does not matter when the variable exists.
+    fs::write(directory.path().join("credentials.json"), "damaged").unwrap();
+    assert_eq!(
+        find_key(&config, 0, variable("CLOUD_KEY", "from variable")),
+        from_variable
+    );
+}
+
+#[test]
+fn a_provider_that_needs_no_key_uses_a_saved_one() {
+    let directory = TempDir::new().unwrap();
+    let mut config = parse(FILE).unwrap();
+    config.credentials = Credentials::new(directory.path());
+    assert_eq!(find_key(&config, 1, nothing), None);
+
+    config.save_key("local", &"saved".into()).unwrap();
+
+    assert_eq!(
+        find_key(&config, 1, nothing),
+        Some(("saved".into(), KeyOrigin::Saved))
+    );
+}
+
+#[test]
+fn an_invalid_saved_key_is_reported_as_saved() {
+    let directory = TempDir::new().unwrap();
+    let mut config = parse(FILE).unwrap();
+    config.credentials = Credentials::new(directory.path());
+    // Edited by hand, because an invalid key cannot be saved.
+    let content = format!(r#"{{"schema_version":1,"keys":{{"cloud":"{KEY}\n"}}}}"#);
+    fs::write(directory.path().join("credentials.json"), content).unwrap();
+
+    let error = config
+        .connect_with(&Selection::default(), nothing)
+        .err()
+        .unwrap()
+        .to_string();
+
+    assert_eq!(
+        error,
+        "The key of provider \"cloud\" is not valid: it is empty or has characters that cannot \
+         be sent. It is a saved key."
+    );
 }

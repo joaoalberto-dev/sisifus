@@ -5,7 +5,9 @@
 //! stay identical on every system.
 
 mod dirs;
+mod private_file;
 mod shell;
 
 pub use dirs::{AppDirs, NoHomeDirectoryError};
+pub use private_file::write_private;
 pub use shell::shell_command;

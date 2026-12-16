@@ -26,6 +26,20 @@ pub enum ConfigError {
         /// What the system said.
         reason: io::Error,
     },
+    /// A file could not be written.
+    #[error("could not write {}: {reason}", path.display())]
+    Write {
+        /// The file.
+        path: PathBuf,
+        /// What the system said.
+        reason: io::Error,
+    },
+    /// The file with the saved keys is damaged or belongs to another version.
+    #[error("{} cannot be read. Delete it and save the keys again.", path.display())]
+    Credentials {
+        /// The file.
+        path: PathBuf,
+    },
     /// The file is not TOML, or a field is missing, unknown or of the wrong type.
     #[error(
         "{}, line {line}: not valid. Check that no field is missing or misspelled, and the type \
@@ -101,14 +115,14 @@ pub enum ConfigError {
     },
     /// There is a key, but it cannot be sent.
     #[error(
-        "The key of provider \"{provider}\" is not valid: it has characters that cannot be sent. \
-         It came from the environment variable {variable}."
+        "The key of provider \"{provider}\" is not valid: it is empty or has characters that \
+         cannot be sent.{origin}"
     )]
     InvalidKey {
         /// The id of the provider.
         provider: String,
-        /// The environment variable that holds the key.
-        variable: String,
+        /// Where the key came from.
+        origin: KeyOrigin,
     },
     /// Both the model and the key are missing, as on a first start.
     #[error("{0}\n{1}")]
@@ -121,4 +135,28 @@ pub enum ConfigError {
         /// What went wrong.
         reason: SettingsError,
     },
+}
+
+/// Where a key came from, so that the user knows what to correct.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyOrigin {
+    /// The environment variable with this name.
+    Environment(String),
+    /// The file with the saved keys.
+    Saved,
+    /// The user has just entered it.
+    Entered,
+}
+
+impl std::fmt::Display for KeyOrigin {
+    /// Writes a sentence that continues the message of the error.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Environment(name) => {
+                write!(f, " It came from the environment variable {name}.")
+            }
+            Self::Saved => f.write_str(" It is a saved key."),
+            Self::Entered => Ok(()),
+        }
+    }
 }
