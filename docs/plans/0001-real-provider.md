@@ -581,8 +581,8 @@ or else the result is `InvalidResponse`. At most 64 KiB of such a body, or of an
 itself finds that a stream ended early, the detail is `the stream ended before the reply was complete`.
 `QuotaExceeded` is separate because waiting does not help, unlike `RateLimited`, and the key is fine,
 unlike `Auth`. No status code or JSON reaches core: `detail` is text for a person, already cleaned as
-section 4.3 describes. Durations show the two largest units, rounded up to a second: `45 s`,
-`12 min 5 s`, `7 h 12 min`, `1 d 3 h`.
+section 4.3 describes. Durations show the two largest units: `45 s`, `12 min 5 s`,
+`7 h 12 min`, `1 d 3 h`. The last one is rounded up, because someone who comes back too early is refused again.
 
 **Errors that the server reports.** OpenRouter sends
 `{"error":{"code":429,"message":"...","metadata":{...}}}` **[V]**. Ollama sends

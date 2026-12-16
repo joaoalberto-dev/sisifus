@@ -377,7 +377,7 @@ async fn provider_error_is_reported_and_the_session_stays_usable() {
     let provider = Arc::new(FakeProvider::new(vec![
         vec![
             delta("par"),
-            FakeStep::Fail(ProviderError::Unavailable("overloaded".into())),
+            FakeStep::Fail(ProviderError::ProviderUnavailable("overloaded".into())),
         ],
         vec![delta("recovered")],
     ]));
@@ -410,7 +410,13 @@ async fn a_stream_that_is_cut_short_is_an_error_not_a_reply() {
     ]]));
     let mut session = session(&provider, &Probe::default(), Policy::Allow);
 
-    assert_eq!(run(&mut session).await.0, TurnOutcome::Failed);
+    let (outcome, events) = run(&mut session).await;
+
+    assert_eq!(outcome, TurnOutcome::Failed);
+    assert!(events.contains(&SessionEvent::Error {
+        turn_id: TURN,
+        message: "the reply was interrupted: the stream ended before the reply was complete".into()
+    }));
 }
 
 #[tokio::test]
