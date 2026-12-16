@@ -1,0 +1,143 @@
+use serde::{Deserialize, Serialize};
+
+use crate::{PermissionDecision, ToolCall, ToolCallId, ToolOutcome, TurnId};
+
+/// Something that happened in a session.
+///
+/// Events are what the turn loop produces, what the store persists and what the
+/// interfaces display.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SessionEvent {
+    /// The user sent a message. This starts a turn.
+    UserMessage {
+        /// The turn being started.
+        turn_id: TurnId,
+        /// The text of the message.
+        text: String,
+    },
+    /// A fragment of the reply arrived.
+    AssistantDelta {
+        /// The current turn.
+        turn_id: TurnId,
+        /// The fragment.
+        text: String,
+    },
+    /// A reply completed. Its text is the concatenation of the deltas before it.
+    AssistantMessage {
+        /// The current turn.
+        turn_id: TurnId,
+        /// The whole text. Empty when the model only requested tools.
+        text: String,
+    },
+    /// The model asked to run a tool.
+    ToolCallRequested {
+        /// The current turn.
+        turn_id: TurnId,
+        /// The request.
+        call: ToolCall,
+    },
+    /// The permission policy decided about a tool call.
+    ToolCallDecision {
+        /// The current turn.
+        turn_id: TurnId,
+        /// The call the decision is about.
+        call_id: ToolCallId,
+        /// The decision.
+        decision: PermissionDecision,
+    },
+    /// A tool call got its outcome.
+    ToolResult {
+        /// The current turn.
+        turn_id: TurnId,
+        /// The call that got the outcome.
+        call_id: ToolCallId,
+        /// The outcome.
+        outcome: ToolOutcome,
+    },
+    /// The turn ended. This is always the last event of a turn.
+    TurnFinished {
+        /// The turn that ended.
+        turn_id: TurnId,
+        /// How it ended.
+        outcome: TurnOutcome,
+    },
+    /// Something prevented the turn from completing.
+    Error {
+        /// The current turn.
+        turn_id: TurnId,
+        /// A description of the problem.
+        message: String,
+    },
+}
+
+/// How a turn ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnOutcome {
+    /// The model gave its final reply.
+    Completed,
+    /// The turn was cancelled.
+    Cancelled,
+    /// The provider failed.
+    Failed,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_survive_json() {
+        let call_id = ToolCallId::new("call-1");
+        let turn_id = TurnId::FIRST;
+        let events = [
+            SessionEvent::UserMessage {
+                turn_id,
+                text: "olá 👋\n".into(),
+            },
+            SessionEvent::ToolCallRequested {
+                turn_id,
+                call: ToolCall {
+                    id: call_id.clone(),
+                    name: "echo".into(),
+                    arguments: serde_json::json!({"text": "hi"}),
+                },
+            },
+            SessionEvent::ToolCallDecision {
+                turn_id,
+                call_id: call_id.clone(),
+                decision: PermissionDecision::Deny {
+                    reason: "no".into(),
+                },
+            },
+            SessionEvent::ToolResult {
+                turn_id,
+                call_id,
+                outcome: ToolOutcome::Cancelled,
+            },
+            SessionEvent::TurnFinished {
+                turn_id,
+                outcome: TurnOutcome::Cancelled,
+            },
+        ];
+
+        for event in events {
+            let json = serde_json::to_string(&event).unwrap();
+            assert_eq!(serde_json::from_str::<SessionEvent>(&json).unwrap(), event);
+        }
+    }
+
+    #[test]
+    fn events_are_tagged_by_type() {
+        let event = SessionEvent::TurnFinished {
+            turn_id: TurnId::FIRST.next(),
+            outcome: TurnOutcome::Completed,
+        };
+
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            serde_json::json!({"type": "turn_finished", "turn_id": 2, "outcome": "completed"})
+        );
+    }
+}
