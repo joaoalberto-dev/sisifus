@@ -54,8 +54,9 @@ Each rule exists for a reason, and the linked record has the full explanation. T
    (checked). Everything public is a promise.
 9. **Use types for meaning.** Identifiers are newtypes and states are enums, so that the
    compiler finds mix-ups that a `String` or a `bool` would hide.
-10. **Change the log format only with a new schema version.** Old sessions must stay readable.
-    [ADR 0004](docs/adr/0004-session-event-log.md)
+10. **From version 1.0 on, change the log format only with a new schema version.** Old sessions must
+    stay readable. Before 1.0 there is nobody to protect, so the version stays at 1.
+    [ADR 0004](docs/adr/0004-session-event-log.md), [ADR 0008](docs/adr/0008-unstable-log-format.md)
 
 ## Never
 

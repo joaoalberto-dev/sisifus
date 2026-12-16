@@ -13,11 +13,11 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use futures::future::BoxFuture;
+use futures::{FutureExt, future::BoxFuture};
 use sisifus_core::{
-    EventSink, Message, PermissionDecision, PermissionPolicy, ProviderError, Session, SessionEvent,
-    SessionId, SinkError, Tool, ToolCall, ToolCallId, ToolError, ToolOutcome, ToolSet, ToolSpec,
-    TurnId, TurnOutcome,
+    EventSink, Message, ModelCapabilities, Notice, PermissionDecision, PermissionPolicy,
+    ProviderError, Session, SessionEvent, SessionId, SinkError, Support, Tool, ToolCall,
+    ToolCallId, ToolError, ToolOutcome, ToolSet, ToolSpec, TurnId, TurnOutcome,
 };
 use sisifus_providers::{FakeProvider, FakeStep};
 use tokio_util::sync::CancellationToken;
@@ -433,4 +433,189 @@ async fn a_failing_sink_stops_the_turn_before_the_tool_runs() {
     assert!(result.is_err());
     assert_eq!(tools.runs.load(Ordering::SeqCst), 0);
     assert_eq!(session.history(), []);
+}
+
+/// Offers nothing.
+struct NoTools;
+
+impl ToolSet for NoTools {
+    fn specs(&self) -> Vec<ToolSpec> {
+        Vec::new()
+    }
+
+    fn get(&self, _name: &str) -> Option<Arc<dyn Tool>> {
+        None
+    }
+}
+
+fn count_notices(events: &[SessionEvent]) -> usize {
+    let is_notice = |event: &&SessionEvent| matches!(event, SessionEvent::Notice { .. });
+    events.iter().filter(is_notice).count()
+}
+
+#[tokio::test]
+async fn tools_are_offered_unless_the_model_is_known_not_to_support_them() {
+    use Support::{Supported, Unknown, Unsupported};
+    let cases = [
+        (Supported, Supported, true),
+        (Unknown, Unknown, true),
+        (Unsupported, Supported, false),
+        (Supported, Unsupported, false),
+    ];
+
+    for (tools, tool_call_streaming, offered) in cases {
+        let replies = vec![vec![delta("one")], vec![delta("two")]];
+        let provider = Arc::new(
+            FakeProvider::new(replies).with_capabilities(ModelCapabilities {
+                tools,
+                tool_call_streaming,
+                ..ModelCapabilities::default()
+            }),
+        );
+        let mut session = session(&provider, &Probe::default(), Policy::Allow);
+
+        let first = run(&mut session).await.1;
+        let second = run(&mut session).await.1;
+
+        for request in provider.requests() {
+            assert_eq!(!request.tools.is_empty(), offered);
+        }
+        // The question is asked once, and the user is told once.
+        assert_eq!(provider.capability_lookups(), 1);
+        assert_eq!(count_notices(&first), usize::from(!offered));
+        assert_eq!(count_notices(&second), 0);
+        if !offered {
+            assert_eq!(
+                first[1],
+                SessionEvent::Notice {
+                    turn_id: TURN,
+                    notice: Notice::ToolsNotOffered
+                }
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_asked_about_the_model_without_tools_to_offer() {
+    let provider = Arc::new(FakeProvider::new(vec![vec![delta("hi")]]).with_hanging_capabilities());
+    let mut session = Session::new(
+        SessionId::new("test"),
+        provider.clone(),
+        Arc::new(NoTools),
+        Arc::new(Policy::Allow),
+    );
+
+    assert_eq!(run(&mut session).await.0, TurnOutcome::Completed);
+    assert_eq!(provider.capability_lookups(), 0);
+}
+
+#[tokio::test]
+async fn cancelling_while_asking_about_the_model_ends_the_turn() {
+    let provider = Arc::new(FakeProvider::new(Vec::new()).with_hanging_capabilities());
+    let mut session = session(&provider, &Probe::default(), Policy::Allow);
+    let cancel = CancellationToken::new();
+    let mut events = Vec::new();
+
+    let outcome = {
+        let mut turn = std::pin::pin!(session.run_turn("hi".into(), &cancel, &mut events));
+        // The turn has to be waiting for the answer before it is cancelled.
+        assert!(futures::poll!(turn.as_mut()).is_pending());
+        assert_eq!(provider.capability_lookups(), 1);
+        cancel.cancel();
+        turn.await.unwrap()
+    };
+
+    assert_eq!(outcome, TurnOutcome::Cancelled);
+    assert!(provider.requests().is_empty());
+    // An unanswered question is asked again.
+    assert!(run(&mut session).now_or_never().is_none());
+    assert_eq!(provider.capability_lookups(), 2);
+}
+
+#[tokio::test]
+async fn reasoning_and_notices_are_reported_in_order() {
+    let notice = Notice::Retrying {
+        attempt: 2,
+        max_attempts: 5,
+        delay_ms: 1000,
+        reason: "busy".into(),
+    };
+    let provider = Arc::new(FakeProvider::new(vec![vec![
+        FakeStep::Notice(notice.clone()),
+        FakeStep::ReasoningStarted,
+        delta("hi"),
+    ]]));
+    let mut session = session(&provider, &Probe::default(), Policy::Allow);
+
+    let (outcome, events) = run(&mut session).await;
+
+    assert_eq!(outcome, TurnOutcome::Completed);
+    assert_eq!(
+        events[1..4],
+        [
+            SessionEvent::Notice {
+                turn_id: TURN,
+                notice
+            },
+            SessionEvent::ReasoningStarted { turn_id: TURN },
+            SessionEvent::AssistantDelta {
+                turn_id: TURN,
+                text: "hi".into()
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_rejected_request_hints_at_tools_only_if_their_support_is_unknown() {
+    let invalid = || ProviderError::InvalidRequest("no".into());
+    let cases = [
+        (Support::Unknown, invalid(), true),
+        (Support::Supported, invalid(), false),
+        (Support::Unsupported, invalid(), false),
+        (Support::Unknown, ProviderError::Auth("no".into()), false),
+    ];
+
+    for (tools, error, hinted) in cases {
+        let plain = error.to_string();
+        let provider = Arc::new(
+            FakeProvider::new(vec![vec![FakeStep::Fail(error)]]).with_capabilities(
+                ModelCapabilities {
+                    tools,
+                    ..ModelCapabilities::default()
+                },
+            ),
+        );
+        let mut session = session(&provider, &Probe::default(), Policy::Allow);
+
+        let (_, events) = run(&mut session).await;
+
+        let message = events
+            .iter()
+            .find_map(|event| match event {
+                SessionEvent::Error { message, .. } => Some(message.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(message.starts_with(&plain));
+        assert_eq!(message.contains("set tools = false"), hinted, "{message}");
+    }
+}
+
+#[tokio::test]
+async fn a_model_that_never_stops_calling_tools_is_stopped() {
+    let provider = Arc::new(FakeProvider::new(vec![vec![call("probe")]; 30]));
+    let probe = Probe::default();
+    let mut session = session(&provider, &probe, Policy::Allow);
+
+    let (outcome, events) = run(&mut session).await;
+
+    assert_eq!(outcome, TurnOutcome::Failed);
+    assert_eq!(provider.requests().len(), 20);
+    assert_eq!(probe.runs.load(Ordering::SeqCst), 20);
+    assert!(events.contains(&SessionEvent::Error {
+        turn_id: TURN,
+        message: "the turn reached the limit of 20 model requests".into()
+    }));
 }

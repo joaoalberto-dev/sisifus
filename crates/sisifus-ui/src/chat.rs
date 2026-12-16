@@ -30,6 +30,8 @@ pub(crate) struct ChatView {
     input: Entity<TextInput>,
     /// Cancels the running turn. `None` when the engine is idle.
     turn: Option<CancellationToken>,
+    /// Whether the last thing the model did was to start reasoning.
+    thinking: bool,
     /// Receives engine messages. Dropping the view drops the task, which stops it.
     _receiver: Task<()>,
 }
@@ -64,6 +66,7 @@ impl ChatView {
             list,
             input: cx.new(|cx| TextInput::new("Write a message and press Enter", cx)),
             turn: None,
+            thinking: false,
             _receiver: receiver,
         }
     }
@@ -76,6 +79,7 @@ impl ChatView {
         for message in batch {
             let changed = match message {
                 EngineMessage::Event(event) => {
+                    self.thinking = matches!(event, SessionEvent::ReasoningStarted { .. });
                     if matches!(event, SessionEvent::TurnFinished { .. }) {
                         self.turn = None;
                     }
@@ -83,6 +87,7 @@ impl ChatView {
                 }
                 EngineMessage::Failed(message) => {
                     self.turn = None;
+                    self.thinking = false;
                     Some(self.transcript.push_error(message))
                 }
             };
@@ -113,6 +118,15 @@ impl ChatView {
     fn cancel_turn(&mut self, _: &CancelTurn, _: &mut Window, _: &mut Context<Self>) {
         if let Some(turn) = &self.turn {
             turn.cancel();
+        }
+    }
+
+    /// Returns the line below the message field.
+    fn hint(&self) -> &'static str {
+        match (&self.turn, self.thinking) {
+            (None, _) => "Ready",
+            (Some(_), false) => "Running. Press Esc to cancel.",
+            (Some(_), true) => "Thinking... Press Esc to cancel.",
         }
     }
 
@@ -164,11 +178,7 @@ impl Focusable for ChatView {
 impl Render for ChatView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx);
-        let hint = if self.turn.is_some() {
-            "Running. Press Esc to cancel."
-        } else {
-            "Ready"
-        };
+        let hint = self.hint();
         div()
             .key_context(CHAT_CONTEXT)
             .on_action(cx.listener(Self::submit))
@@ -308,6 +318,28 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");
         assert_eq!(engine.turns.try_recv().unwrap().input, "b");
+    }
+
+    #[gpui::test]
+    fn the_line_says_that_the_model_is_thinking_until_something_arrives(cx: &mut TestAppContext) {
+        let (chat, engine, cx) = open(cx);
+        cx.simulate_input("hello");
+        cx.simulate_keystrokes("enter");
+        let hint_after = |event| {
+            engine.send(event);
+            cx.executor().advance_clock(BATCH_WINDOW);
+            cx.run_until_parked();
+            chat.read_with(cx, |chat, _| chat.hint())
+        };
+
+        let thinking = hint_after(SessionEvent::ReasoningStarted { turn_id: TURN });
+        let answering = hint_after(SessionEvent::AssistantDelta {
+            turn_id: TURN,
+            text: "hi".into(),
+        });
+
+        assert_eq!(thinking, "Thinking... Press Esc to cancel.");
+        assert_eq!(answering, "Running. Press Esc to cancel.");
     }
 
     #[gpui::test]

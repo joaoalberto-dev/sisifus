@@ -12,8 +12,10 @@ reasons are in `docs/adr/0004-session-event-log.md`.
 ## Patterns
 
 - Never change or remove a line that was written.
-- If the format changes, increment `SCHEMA_VERSION` and add a step to `src/migrations.rs`. Keep a
-  test that reads a record of the old version.
+- Until Sisifus 1.0, the format may change without a new version: see
+  `docs/adr/0008-unstable-log-format.md`. After that, if the format changes, increment
+  `SCHEMA_VERSION` and add a step to `src/migrations.rs`. Keep a test that reads a record of the old
+  version.
 - Report damaged and unknown records as errors. Never skip them: the reader would not notice that
   something is missing.
 - File access here is synchronous and short. `sisifus-ui` calls it from a tokio thread, never from

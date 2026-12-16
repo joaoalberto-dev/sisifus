@@ -30,7 +30,8 @@ per line:
   memory. It has nothing to convert yet.
 
 A change that old programs cannot read, or that gives a field a new meaning, increments
-`SCHEMA_VERSION` and adds a migration.
+`SCHEMA_VERSION` and adds a migration. [ADR 0008](0008-unstable-log-format.md) suspends this rule
+until Sisifus 1.0.
 
 Deltas are recorded too, so the log shows what arrived before a turn was cut short. The text
 of an `assistant_message` repeats its deltas, which lets a reader ignore them.

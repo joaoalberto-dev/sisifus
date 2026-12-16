@@ -1,8 +1,8 @@
 use std::time::Duration;
 
-use futures::stream::BoxStream;
+use futures::{future::BoxFuture, stream::BoxStream};
 
-use crate::{Message, ToolCall, ToolSpec};
+use crate::{Message, ModelCapabilities, Notice, ToolCall, ToolSpec, duration::describe};
 
 /// The reply of a provider as it arrives.
 pub type ProviderStream = BoxStream<'static, Result<ProviderEvent, ProviderError>>;
@@ -21,8 +21,13 @@ pub struct ProviderRequest {
 pub enum ProviderEvent {
     /// More text.
     TextDelta(String),
+    /// The model started to reason before answering. Sent at most once per reply, without
+    /// what the model thought. It shows that a silent provider is working.
+    ReasoningStarted,
     /// A complete request to run a tool.
     ToolCall(ToolCall),
+    /// Something the user should know. The reply goes on.
+    Notice(Notice),
     /// The reply is complete. Nothing follows this.
     ///
     /// A stream that ends without this was cut short, and the loop treats it as an error.
@@ -80,36 +85,15 @@ fn try_again(wait: Option<Duration>) -> String {
         .unwrap_or_default()
 }
 
-/// Describes a duration with its two largest units, such as `7 h 12 min`.
-///
-/// Rounds up, because someone who comes back too early is refused again.
-fn describe(duration: Duration) -> String {
-    let seconds = duration
-        .as_secs()
-        .saturating_add(u64::from(duration.subsec_nanos() > 0));
-    let minutes = seconds.div_ceil(60);
-    let hours = seconds.div_ceil(60 * 60);
-
-    let (large, large_unit, small, small_unit) = if seconds < 60 {
-        return format!("{seconds} s");
-    } else if seconds < 60 * 60 {
-        (seconds / 60, "min", seconds % 60, "s")
-    } else if minutes < 24 * 60 {
-        (minutes / 60, "h", minutes % 60, "min")
-    } else {
-        (hours / 24, "d", hours % 24, "h")
-    };
-    if small == 0 {
-        format!("{large} {large_unit}")
-    } else {
-        format!("{large} {large_unit} {small} {small_unit}")
-    }
-}
-
-/// Talks to an LLM.
+/// Talks to an LLM. One instance is one model at one address.
 pub trait Provider: Send + Sync {
     /// Starts a reply. Dropping the stream must abort the request.
     fn stream(&self, request: ProviderRequest) -> ProviderStream;
+
+    /// Describes the model. Whatever cannot be found out stays unknown, so this never fails.
+    ///
+    /// Dropping the future must abort the lookup.
+    fn capabilities(&self) -> BoxFuture<'_, ModelCapabilities>;
 }
 
 #[cfg(test)]
@@ -166,32 +150,5 @@ mod tests {
         for (error, message) in cases {
             assert_eq!(error.to_string(), message);
         }
-    }
-
-    #[test]
-    fn durations_show_two_units_and_round_up() {
-        const MINUTE: u64 = 60;
-        const HOUR: u64 = 60 * MINUTE;
-        const DAY: u64 = 24 * HOUR;
-        let cases = [
-            (0, "0 s"),
-            (45, "45 s"),
-            (MINUTE, "1 min"),
-            (12 * MINUTE + 5, "12 min 5 s"),
-            (HOUR, "1 h"),
-            (7 * HOUR + 12 * MINUTE, "7 h 12 min"),
-            (7 * HOUR + 12 * MINUTE + 1, "7 h 13 min"),
-            (DAY - 1, "1 d"),
-            (DAY + 3 * HOUR, "1 d 3 h"),
-            (DAY + 3 * HOUR + 1, "1 d 4 h"),
-        ];
-        for (seconds, text) in cases {
-            assert_eq!(describe(Duration::from_secs(seconds)), text);
-        }
-
-        assert_eq!(describe(Duration::from_millis(1)), "1 s");
-        assert_eq!(describe(Duration::from_millis(59_001)), "1 min");
-        // A server can send any number. It must not make the program panic.
-        assert!(describe(Duration::MAX).contains(" d"));
     }
 }
