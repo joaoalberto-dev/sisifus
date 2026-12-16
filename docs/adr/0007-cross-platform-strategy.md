@@ -34,7 +34,8 @@ The more places contain such code, the more often that happens.
 
 - A change that is not in `sisifus-platform` can normally be developed on one system.
 - A change in `sisifus-platform` needs to be tested on all three. `cargo clippy --target` finds
-  compilation errors without leaving your system.
+  compilation errors without leaving your system. It does not work for `sisifus-ui`, because GPUI
+  needs the shader and resource compilers of the target system.
 - `xtask` is not searched: it is a development tool, and its tests contain the forbidden text.
 - The shells differ in syntax, so a script for `shell_command` must be valid in both, or be
   chosen by a function in `sisifus-platform`.
