@@ -5,10 +5,14 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use crate::{
-    EventSink, Message, PermissionDecision, PermissionPolicy, Provider, ProviderError,
-    ProviderEvent, ProviderRequest, SessionEvent, SessionId, SinkError, ToolCall, ToolOutcome,
-    ToolSet, TurnId, TurnOutcome,
+    EventSink, Message, ModelCapabilities, Notice, PermissionDecision, PermissionPolicy, Provider,
+    ProviderError, ProviderEvent, ProviderRequest, SessionEvent, SessionId, SinkError, Support,
+    ToolCall, ToolOutcome, ToolSet, ToolSpec, TurnId, TurnOutcome,
 };
+
+/// How many replies one turn may ask for. A model that never stops calling tools would
+/// otherwise spend the user's quota or money until someone noticed.
+const MAX_REQUESTS_PER_TURN: usize = 20;
 
 /// A conversation, and the loop that advances it one turn at a time.
 pub struct Session {
@@ -18,6 +22,9 @@ pub struct Session {
     provider: Arc<dyn Provider>,
     tools: Arc<dyn ToolSet>,
     policy: Arc<dyn PermissionPolicy>,
+    /// What the provider said about the model. `None` until there are tools to offer,
+    /// because nothing else depends on it.
+    capabilities: Option<ModelCapabilities>,
 }
 
 /// A complete reply, or the reason there is none.
@@ -45,6 +52,7 @@ impl Session {
             provider,
             tools,
             policy,
+            capabilities: None,
         }
     }
 
@@ -103,7 +111,20 @@ impl Session {
         })?;
         self.history.push(Message::User { text: input });
 
+        let mut requests = 0;
         let outcome = loop {
+            if requests == MAX_REQUESTS_PER_TURN {
+                tracing::warn!(requests, "the turn reached the limit of model requests");
+                sink.emit(&SessionEvent::Error {
+                    turn_id,
+                    message: format!(
+                        "the turn reached the limit of {MAX_REQUESTS_PER_TURN} model requests"
+                    ),
+                })?;
+                break TurnOutcome::Failed;
+            }
+            requests += 1;
+
             let (text, tool_calls) = match self.receive_reply(turn_id, cancel, sink).await? {
                 Reply::Complete { text, tool_calls } => (text, tool_calls),
                 Reply::Cancelled => break TurnOutcome::Cancelled,
@@ -111,7 +132,7 @@ impl Session {
                     tracing::warn!(%error, "provider failed");
                     sink.emit(&SessionEvent::Error {
                         turn_id,
-                        message: error.to_string(),
+                        message: self.explain(&error),
                     })?;
                     break TurnOutcome::Failed;
                 }
@@ -154,8 +175,58 @@ impl Session {
         Ok(outcome)
     }
 
+    /// Describes a provider failure to the user.
+    fn explain(&self, error: &ProviderError) -> String {
+        let tools_may_be_the_cause = matches!(error, ProviderError::InvalidRequest(_))
+            && self.capabilities.as_ref().is_some_and(|capabilities| {
+                capabilities.tools == Support::Unknown && capabilities.allow_tools()
+            });
+        if tools_may_be_the_cause {
+            // The provider may say that tools are the problem, but not how to solve it.
+            format!(
+                "{error}\nIf this model does not support tools, set tools = false for it in \
+                 config.toml."
+            )
+        } else {
+            error.to_string()
+        }
+    }
+
+    /// Returns the tools to offer to the model, or `None` if the turn was cancelled.
+    async fn offered_tools(
+        &mut self,
+        turn_id: TurnId,
+        cancel: &CancellationToken,
+        sink: &mut dyn EventSink,
+    ) -> Result<Option<Vec<ToolSpec>>, SinkError> {
+        let specs = self.tools.specs();
+        if specs.is_empty() {
+            return Ok(Some(specs));
+        }
+
+        let allowed = if let Some(capabilities) = &self.capabilities {
+            capabilities.allow_tools()
+        } else {
+            let lookup = self.provider.capabilities();
+            let Some(capabilities) = cancel.run_until_cancelled(lookup).await else {
+                return Ok(None);
+            };
+            tracing::debug!(?capabilities, "the provider described the model");
+            let allowed = capabilities.allow_tools();
+            if !allowed {
+                sink.emit(&SessionEvent::Notice {
+                    turn_id,
+                    notice: Notice::ToolsNotOffered,
+                })?;
+            }
+            self.capabilities = Some(capabilities);
+            allowed
+        };
+        Ok(Some(if allowed { specs } else { Vec::new() }))
+    }
+
     async fn receive_reply(
-        &self,
+        &mut self,
         turn_id: TurnId,
         cancel: &CancellationToken,
         sink: &mut dyn EventSink,
@@ -163,10 +234,13 @@ impl Session {
         if cancel.is_cancelled() {
             return Ok(Reply::Cancelled);
         }
+        let Some(tools) = self.offered_tools(turn_id, cancel, sink).await? else {
+            return Ok(Reply::Cancelled);
+        };
 
         let mut stream = self.provider.stream(ProviderRequest {
             messages: self.history.clone(),
-            tools: self.tools.specs(),
+            tools,
         });
         let mut text = String::new();
         let mut tool_calls = Vec::new();
@@ -193,6 +267,12 @@ impl Session {
                         turn_id,
                         text: delta,
                     })?;
+                }
+                Some(Some(Ok(ProviderEvent::ReasoningStarted))) => {
+                    sink.emit(&SessionEvent::ReasoningStarted { turn_id })?;
+                }
+                Some(Some(Ok(ProviderEvent::Notice(notice)))) => {
+                    sink.emit(&SessionEvent::Notice { turn_id, notice })?;
                 }
                 Some(Some(Ok(ProviderEvent::ToolCall(call)))) => tool_calls.push(call),
                 Some(Some(Ok(ProviderEvent::Completed))) => {

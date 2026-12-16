@@ -34,6 +34,11 @@ impl Transcript {
     pub(crate) fn apply(&mut self, event: SessionEvent) -> Option<usize> {
         match event {
             SessionEvent::UserMessage { text, .. } => Some(self.push(Item::User(text))),
+            SessionEvent::Notice { notice, .. } => {
+                Some(self.push(Item::Notice(notice.to_string())))
+            }
+            // Shown below the message field, while it lasts.
+            SessionEvent::ReasoningStarted { .. } => None,
             SessionEvent::AssistantDelta { text, .. } => {
                 if let Some(index) = self.streaming
                     && let Some(Item::Assistant(current)) = self.items.get_mut(index)
@@ -93,7 +98,7 @@ impl Transcript {
 
 #[cfg(test)]
 mod tests {
-    use sisifus_core::{ToolCall, TurnId};
+    use sisifus_core::{Notice, ToolCall, TurnId};
 
     use super::*;
 
@@ -125,6 +130,24 @@ mod tests {
         assert_eq!(
             transcript.items(),
             [Item::Assistant("ab".into()), Item::Assistant("c".into())]
+        );
+    }
+
+    #[test]
+    fn a_notice_gets_a_row_and_reasoning_does_not() {
+        let mut transcript = Transcript::default();
+
+        let reasoning = SessionEvent::ReasoningStarted { turn_id: TURN };
+        assert_eq!(transcript.apply(reasoning), None);
+        let notice = SessionEvent::Notice {
+            turn_id: TURN,
+            notice: Notice::ReplyTruncated,
+        };
+        assert_eq!(transcript.apply(notice), Some(0));
+
+        assert_eq!(
+            transcript.items(),
+            [Item::Notice(Notice::ReplyTruncated.to_string())]
         );
     }
 

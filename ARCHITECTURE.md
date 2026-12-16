@@ -53,7 +53,11 @@ and one harmless tool. No real model is connected.
 user input
    │  UserMessage
    ▼
+are there tools, and may the model use them?    (asked once per session)
+   │  Notice, if it may not
+   ▼
 provider streams a reply ◀──────────────────────┐
+   │  ReasoningStarted, if the model thinks     │
    │  AssistantDelta, for each fragment         │
    │  AssistantMessage, when it is complete     │
    ▼                                            │
@@ -80,10 +84,13 @@ What can interrupt a turn:
   gets an outcome, because providers reject a history where one is missing.
 - **A provider error**, or a stream that ends early. The turn emits `Error` and finishes as
   failed. The session can go on with another turn.
+- **Too many requests.** A turn may ask the provider for at most 20 replies, so that a model that
+  never stops calling tools cannot spend the user's quota. It then finishes as failed.
 - **A sink error**, such as a full disk. The turn stops at once, without further events, and
   `run_turn` returns the error.
 
-A tool that fails, is denied or does not exist interrupts nothing: the model is told.
+A tool that fails, is denied or does not exist interrupts nothing: the model is told. A `Notice`
+interrupts nothing either: it tells the user something about the reply, such as that it was cut.
 
 ## Threads and executors
 

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{PermissionDecision, ToolCall, ToolCallId, ToolOutcome, TurnId};
+use crate::{Notice, PermissionDecision, ToolCall, ToolCallId, ToolOutcome, TurnId};
 
 /// Something that happened in a session.
 ///
@@ -15,6 +15,18 @@ pub enum SessionEvent {
         turn_id: TurnId,
         /// The text of the message.
         text: String,
+    },
+    /// The model started to reason before answering. What it thought is not recorded.
+    ReasoningStarted {
+        /// The current turn.
+        turn_id: TurnId,
+    },
+    /// Something the user should know happened. The turn goes on.
+    Notice {
+        /// The current turn.
+        turn_id: TurnId,
+        /// What happened.
+        notice: Notice,
     },
     /// A fragment of the reply arrived.
     AssistantDelta {
@@ -96,6 +108,11 @@ mod tests {
                 turn_id,
                 text: "olá 👋\n".into(),
             },
+            SessionEvent::ReasoningStarted { turn_id },
+            SessionEvent::Notice {
+                turn_id,
+                notice: Notice::ToolsNotOffered,
+            },
             SessionEvent::ToolCallRequested {
                 turn_id,
                 call: ToolCall {
@@ -139,5 +156,32 @@ mod tests {
             serde_json::to_value(event).unwrap(),
             serde_json::json!({"type": "turn_finished", "turn_id": 2, "outcome": "completed"})
         );
+    }
+
+    #[test]
+    fn a_notice_is_tagged_by_kind() {
+        let event = SessionEvent::Notice {
+            turn_id: TurnId::FIRST,
+            notice: Notice::Retrying {
+                attempt: 2,
+                max_attempts: 5,
+                delay_ms: 1000,
+                reason: "busy".into(),
+            },
+        };
+        let json = serde_json::json!({
+            "type": "notice",
+            "turn_id": 1,
+            "notice": {
+                "kind": "retrying",
+                "attempt": 2,
+                "max_attempts": 5,
+                "delay_ms": 1000,
+                "reason": "busy",
+            },
+        });
+
+        assert_eq!(serde_json::to_value(&event).unwrap(), json);
+        assert_eq!(serde_json::from_value::<SessionEvent>(json).unwrap(), event);
     }
 }

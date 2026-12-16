@@ -3,9 +3,10 @@ use std::{
     time::Duration,
 };
 
-use futures::{StreamExt, stream};
+use futures::{FutureExt, StreamExt, future::BoxFuture, stream};
 use sisifus_core::{
-    Provider, ProviderError, ProviderEvent, ProviderRequest, ProviderStream, ToolCall, ToolCallId,
+    ModelCapabilities, Notice, Provider, ProviderError, ProviderEvent, ProviderRequest,
+    ProviderStream, Support, ToolCall, ToolCallId,
 };
 
 /// One step of a scripted reply.
@@ -13,6 +14,10 @@ use sisifus_core::{
 pub enum FakeStep {
     /// Streams a fragment of text.
     Delta(String),
+    /// Reports that the model started to reason.
+    ReasoningStarted,
+    /// Sends a notice.
+    Notice(Notice),
     /// Requests a tool. The provider numbers the calls: `call-1`, `call-2` and so on.
     ToolCall {
         /// The name of the tool.
@@ -35,6 +40,8 @@ pub struct FakeProvider {
     replies: Vec<Vec<FakeStep>>,
     repeat: bool,
     delay: Duration,
+    /// `None` never answers.
+    capabilities: Option<ModelCapabilities>,
     state: Mutex<State>,
 }
 
@@ -42,16 +49,22 @@ pub struct FakeProvider {
 struct State {
     requests: Vec<ProviderRequest>,
     tool_calls: usize,
+    lookups: usize,
 }
 
 impl FakeProvider {
     /// Plays each reply once. Requests beyond the script fail with
-    /// [`ProviderError::ProviderUnavailable`].
+    /// [`ProviderError::ProviderUnavailable`]. The model supports tools.
     pub fn new(replies: Vec<Vec<FakeStep>>) -> Self {
         Self {
             replies,
             repeat: false,
             delay: Duration::ZERO,
+            capabilities: Some(ModelCapabilities {
+                tools: Support::Supported,
+                tool_call_streaming: Support::Supported,
+                ..ModelCapabilities::default()
+            }),
             state: Mutex::default(),
         }
     }
@@ -86,6 +99,25 @@ impl FakeProvider {
         self
     }
 
+    /// Changes what the provider says about its model.
+    #[must_use]
+    pub fn with_capabilities(mut self, capabilities: ModelCapabilities) -> Self {
+        self.capabilities = Some(capabilities);
+        self
+    }
+
+    /// Never answers what the model can do, like a stalled connection.
+    #[must_use]
+    pub fn with_hanging_capabilities(mut self) -> Self {
+        self.capabilities = None;
+        self
+    }
+
+    /// Returns how often someone asked what the model can do.
+    pub fn capability_lookups(&self) -> usize {
+        self.lock().lookups
+    }
+
     /// Returns every request received so far.
     pub fn requests(&self) -> Vec<ProviderRequest> {
         self.lock().requests.clone()
@@ -114,6 +146,10 @@ impl FakeProvider {
         for step in reply {
             playback.push(match step {
                 FakeStep::Delta(text) => Playback::Item(Ok(ProviderEvent::TextDelta(text.clone()))),
+                FakeStep::ReasoningStarted => Playback::Item(Ok(ProviderEvent::ReasoningStarted)),
+                FakeStep::Notice(notice) => {
+                    Playback::Item(Ok(ProviderEvent::Notice(notice.clone())))
+                }
                 FakeStep::ToolCall { name, arguments } => {
                     state.tool_calls += 1;
                     Playback::Item(Ok(ProviderEvent::ToolCall(ToolCall {
@@ -157,5 +193,13 @@ impl Provider for FakeProvider {
                 }
             })
             .boxed()
+    }
+
+    fn capabilities(&self) -> BoxFuture<'_, ModelCapabilities> {
+        self.lock().lookups += 1;
+        match &self.capabilities {
+            Some(capabilities) => std::future::ready(capabilities.clone()).boxed(),
+            None => std::future::pending().boxed(),
+        }
     }
 }

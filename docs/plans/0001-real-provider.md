@@ -419,7 +419,8 @@ pub enum Notice {
 the window would look frozen: on the owner's machine, a small model in Ollama reasoned for almost four
 minutes before calling a tool, and a free model in OpenRouter took 19 seconds to say hello **[V]**. The
 inactivity limit does not help, because data keeps arriving. `ProviderEvent::ReasoningStarted` becomes
-`SessionEvent::ReasoningStarted { turn_id }`, and the window shows `Thinking...` until the next event.
+`SessionEvent::ReasoningStarted { turn_id }`, and the window shows `Thinking... Press Esc to cancel.` until the
+next event.
 
 `ProviderRequest` gets no model field, because an instance of `Provider` is one model at one address.
 Changing models means creating another instance.
@@ -436,8 +437,8 @@ A lookup that was cancelled is repeated in the next turn.
   `Notice::ToolsNotOffered` once.
 - If both are `Supported` or `Unknown`, tools are offered. Refusing on `Unknown` would disable tools on
   every Ollama model.
-- If a request with tools fails with `InvalidRequest` and the support for tools is `Unknown`, the loop adds to
-  the error: `If this model does not support tools, set tools = false for it in config.toml.` Ollama only says
+- If a request with tools fails with `InvalidRequest` and the support for tools is `Unknown`, the loop adds
+  a line to the error: `If this model does not support tools, set tools = false for it in config.toml.` Ollama only says
   that the model "does not support tools" **[V]**, not what to do. This does not depend on Ollama's text, so
   it also appears for other causes, which is why it starts with "if".
 
@@ -729,7 +730,7 @@ field shows one of three states:
 | Ready, after the new `EngineMessage::Connected { provider_id, model }` | `Ready · <provider> · <model>` | sends |
 | Stopped, after `EngineMessage::Failed` | `Stopped. Fix the problem above and start Sisifus again.` | keeps the text |
 
-While a turn runs, the line is the one of today, or `Thinking...` after `ReasoningStarted` and until the next
+While a turn runs, the line is the one of today, or `Thinking... Press Esc to cancel.` after `ReasoningStarted` and until the next
 event. The text leaves the field only after `start_turn` succeeds. A configuration error appears in the transcript,
 like any other that stops the engine. `SessionEvent::Notice` is shown as the existing `Item::Notice`.
 
