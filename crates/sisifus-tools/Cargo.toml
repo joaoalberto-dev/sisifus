@@ -1,0 +1,18 @@
+[package]
+name = "sisifus-tools"
+description = "Tool registry, permission policies and built-in tools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sisifus-core.workspace = true
+thiserror.workspace = true
