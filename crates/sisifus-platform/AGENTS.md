@@ -1,7 +1,7 @@
 # sisifus-platform
 
-Everything that differs between Windows, macOS and Linux: the directories of the application and
-running a command in the system shell.
+Everything that differs between Windows, macOS and Linux: the directories of the application,
+files that only the user can read, and running a command in the system shell.
 
 ## Dependencies
 

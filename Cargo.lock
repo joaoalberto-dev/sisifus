@@ -5384,8 +5384,11 @@ dependencies = [
  "insta",
  "secrecy",
  "serde",
+ "serde_json",
  "sisifus-core",
+ "sisifus-platform",
  "sisifus-providers",
+ "tempfile",
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
 ]
@@ -5407,6 +5410,7 @@ name = "sisifus-platform"
 version = "0.1.0"
 dependencies = [
  "directories",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
 ]
