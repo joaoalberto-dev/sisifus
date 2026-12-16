@@ -1,0 +1,56 @@
+# Dependency policy, run by `cargo xtask ci`. Rationale: docs/adr/0006.
+
+[graph]
+targets = [
+  "x86_64-unknown-linux-gnu",
+  "x86_64-pc-windows-msvc",
+  "x86_64-apple-darwin",
+  "aarch64-apple-darwin",
+]
+
+[advisories]
+# Vulnerabilities always fail. "Unmaintained" notices fail only for crates this workspace
+# depends on directly, because those are the ones it can replace: GPUI pulls in several.
+unmaintained = "workspace"
+yanked = "deny"
+
+[licenses]
+allow = [
+  "Apache-2.0",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "CC0-1.0",
+  "ISC",
+  "MIT",
+  "Unicode-3.0",
+  "Zlib",
+]
+# MPL-2.0 requires publishing changes to the licensed files themselves. Using these crates
+# unmodified is fine, so each is accepted by name instead of accepting the license.
+exceptions = [
+  { allow = ["MPL-2.0"], crate = "cbindgen" },
+  { allow = ["MPL-2.0"], crate = "dwrote" },
+  { allow = ["MPL-2.0"], crate = "option-ext" },
+]
+
+[bans]
+wildcards = "deny"
+allow-wildcard-paths = true
+# GPUI's tree duplicates many small crates and this workspace cannot fix that. Only
+# crates whose types cross our API boundaries are checked.
+multiple-versions = "allow"
+deny = [
+  { crate = "futures", deny-multiple-versions = true },
+  { crate = "gpui", deny-multiple-versions = true },
+  { crate = "gpui_platform", deny-multiple-versions = true },
+  { crate = "serde", deny-multiple-versions = true },
+  { crate = "serde_json", deny-multiple-versions = true },
+  { crate = "tokio", deny-multiple-versions = true },
+  { crate = "tokio-util", deny-multiple-versions = true },
+  { crate = "tracing", deny-multiple-versions = true },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

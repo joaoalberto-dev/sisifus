@@ -1,0 +1,5 @@
+/target/
+# Pending insta snapshots: review and accept them, do not commit them.
+*.snap.new
+*.pending-snap
+.claude/settings.local.json

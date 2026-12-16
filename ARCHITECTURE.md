@@ -1,0 +1,121 @@
+# Architecture
+
+Sisifus is an AI harness: it sends a conversation to a language model, runs the tools the model
+asks for, returns the results, and repeats until the model gives a final reply. This document
+describes the code as it is today. The reasons are in [`docs/adr/`](docs/adr/).
+
+What exists is the skeleton: the complete loop, with a fake provider that plays back a script
+and one harmless tool. No real model is connected.
+
+## Vocabulary
+
+- **Session:** one conversation. Its history lives in memory, and its events in a file.
+- **Turn:** everything from one user message to the end of the reply, including tool calls.
+- **Provider:** what talks to a language model.
+- **Delta:** a fragment of a reply that is still arriving.
+- **Tool:** an operation the model can request by name.
+- **Policy:** what decides whether a requested tool may run.
+
+## Crates
+
+```text
+   sisifus-cli          sisifus-ui          binaries: assemble a session and show it
+        └─────────┬─────────┘
+                  │ use all crates below
+     ┌────────────┼─────────────┐
+ providers      tools         store         implement the traits of core
+     │            │ ╲           │ ╲
+     │            │  ╲──────────│──╲──▶ platform     OS differences
+     └────────────┼─────────────┘                    (may be used by tools, store,
+                  ▼                                   cli and ui)
+                core                        types, events, turn loop
+```
+
+`cargo xtask check-arch` enforces these directions. Today only the binaries use `platform`.
+
+| Concern                              | Where it lives                                |
+| ------------------------------------ | --------------------------------------------- |
+| Types, events, turn loop             | `sisifus-core`                                |
+| Talking to models                    | `sisifus-providers`                           |
+| Tools and permission policies        | `sisifus-tools`                               |
+| Asking the policy before each call   | `sisifus-core`, `Session::handle_tool_call`   |
+| File format of sessions              | `sisifus-store`                               |
+| Directories, shell                   | `sisifus-platform`                            |
+| Colors and sizes                     | `sisifus-ui`, `theme.rs`                      |
+| Keyboard shortcuts                   | `sisifus-ui`, `actions.rs`                    |
+| Automated checks                     | `xtask`                                       |
+
+## One turn
+
+`Session::run_turn` in `crates/sisifus-core/src/session.rs`:
+
+```text
+user input
+   │  UserMessage
+   ▼
+provider streams a reply ◀──────────────────────┐
+   │  AssistantDelta, for each fragment         │
+   │  AssistantMessage, when it is complete     │
+   ▼                                            │
+does it request tools? ── no ──▶ TurnFinished   │
+   │ yes: for each call                         │
+   │  ToolCallRequested                         │
+   ▼                                            │
+policy decides                                  │
+   │  ToolCallDecision                          │
+   ├─ deny ───▶ outcome "denied"                │
+   └─ allow ──▶ run the tool                    │
+   │  ToolResult                                │
+   └──────── all outcomes go back to it ────────┘
+```
+
+The names on the right of the line are the events. Each one is given to the `EventSink` of the
+binary, and the loop continues when the sink returns. Both binaries write the event to the
+session log first and show it afterwards.
+
+What can interrupt a turn:
+
+- **Cancellation.** Every wait in the loop ends when the `CancellationToken` is cancelled. A
+  partial reply is dropped from the history but stays in the log. Each requested tool call still
+  gets an outcome, because providers reject a history where one is missing.
+- **A provider error**, or a stream that ends early. The turn emits `Error` and finishes as
+  failed. The session can go on with another turn.
+- **A sink error**, such as a full disk. The turn stops at once, without further events, and
+  `run_turn` returns the error.
+
+A tool that fails, is denied or does not exist interrupts nothing: the model is told.
+
+## Threads and executors
+
+`sisifus-cli` runs everything on a tokio runtime.
+
+`sisifus-ui` has two executors ([ADR 0003](docs/adr/0003-tokio-and-gpui-executors.md)):
+
+```text
+main thread: GPUI                          background threads: tokio
+┌──────────────────────────┐  TurnRequest  ┌──────────────────────────┐
+│ ChatView                 │ ────────────▶ │ engine task              │
+│   TextInput, transcript  │               │   owns Session and       │
+│   receiver task          │ ◀──────────── │   SessionLog             │
+└──────────────────────────┘ EngineMessage └──────────────────────────┘
+```
+
+The receiver task groups the messages that arrive within 16 ms and updates the view once. The
+transcript is a virtualized list: only the visible rows, and a margin around them, are laid out.
+
+## Persistence
+
+Each session is a file in `sessions/` inside the application's data directory, with one JSON
+object per line and a schema version in each
+([ADR 0004](docs/adr/0004-session-event-log.md)). Both binaries create a new session every time
+they start. Nothing reopens an old one yet.
+
+## Tool security
+
+Every call goes through a `PermissionPolicy`, and the default policy denies everything
+([ADR 0005](docs/adr/0005-tool-permissions.md)). Both binaries allow only `echo`.
+
+## Logging
+
+All output uses `tracing`. `RUST_LOG` selects what is shown. A `turn` span carries the session
+and turn identifiers, and a `tool_call` span the call identifier and the name of the tool.

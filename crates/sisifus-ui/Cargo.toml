@@ -1,0 +1,29 @@
+[package]
+name = "sisifus-ui"
+description = "Desktop interface built with GPUI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+sisifus-core.workspace = true
+sisifus-platform.workspace = true
+sisifus-providers.workspace = true
+sisifus-store.workspace = true
+sisifus-tools.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

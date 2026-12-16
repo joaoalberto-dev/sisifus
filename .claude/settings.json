@@ -1,0 +1,13 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          { "type": "command", "if": "Edit(*.rs)", "command": "cargo fmt --all" },
+          { "type": "command", "if": "Write(*.rs)", "command": "cargo fmt --all" }
+        ]
+      }
+    ]
+  }
+}

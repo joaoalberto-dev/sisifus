@@ -1,0 +1,10 @@
+# Same bytes on every OS, so rustfmt and snapshot tests agree everywhere.
+* text=auto
+*.rs text eol=lf
+*.toml text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+*.jsonl text eol=lf
+*.snap text eol=lf
+Cargo.lock text eol=lf

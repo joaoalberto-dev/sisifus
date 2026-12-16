@@ -1,2 +1,8 @@
+[settings]
+# Takes the Rust version from rust-toolchain.toml, so that it is set in one place only.
+# Naming Rust under [tools] would export a RUSTUP_TOOLCHAIN that overrides that file.
+idiomatic_version_file_enable_tools = ["rust"]
+
 [tools]
-rust = "stable"
+cargo-deny = "0.22.3"
+cargo-nextest = "0.9.154"
