@@ -22,6 +22,9 @@ Completions.
   differ in format, it accepts every known format from all of them.
 - **Capabilities are data.** What a model supports arrives as `ModelCapabilities`. `Unknown` is a
   valid value. The loop decides whether to offer tools, and tells the user when it does not.
+  They come from the list of models that the service offers, read once per session, and the user can
+  correct them in `config.toml`. If the list cannot be read, the model stays unknown and the
+  conversation goes on.
 - **Errors have fixed kinds.** The adapter translates every failure into a `ProviderError`. The text
   for the user is cleaned first: the key is removed, and so are control characters. The text is never
   used to decide the kind, because services change it.

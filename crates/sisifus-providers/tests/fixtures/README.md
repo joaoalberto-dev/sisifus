@@ -30,16 +30,20 @@ Leave it out for Ollama.
 | `ollama/reply_to_tool_result.http` | the same, with the call and its result in the history                      |
 | `ollama/no_tools.http`             | `dolphin-llama3:8b`, which does not support tools, with the tool `echo`    |
 | `ollama/invalid_arguments.http`    | a history with a tool call whose arguments are not an object               |
+| `openrouter/models.http`           | `GET $BASE_URL/models`                                                     |
+| `ollama/models.http`               | `GET $BASE_URL/models`                                                     |
 | `ollama/text.http`                 | `qwen3:4b`, "Say hello in one short sentence."                             |
 | `ollama/unknown_model.http`        | the model `does-not-exist`                                                 |
 
-Every request has `"stream": true` and, unless the table says otherwise, only one user message.
+Every request of a conversation has `"stream": true` and, unless the table says otherwise, only one user message.
 
 ## What was changed
 
 - Only the headers that matter to the adapter were kept. Cookies and identifiers were removed.
 - `id` was replaced, and `user_id`, which OpenRouter adds to errors, was removed.
 - Most of the events with reasoning were removed from the replies, because there were hundreds.
+- The catalog of OpenRouter has 473 models. Three were kept, with only some of their fields. Only the
+  body of that response was recorded, so its status line and header were written by hand.
 - `curl` decodes the body but keeps `Transfer-Encoding`. The test server removes that header and
   closes the connection at the end of the body.
 

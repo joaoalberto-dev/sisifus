@@ -18,7 +18,8 @@ Implementations of the `Provider` trait of `sisifus-core`:
   an API.
 - End a complete reply with `ProviderEvent::Completed`. The loop treats a stream that ends without
   it as cut short.
-- Say in `capabilities` only what is known about the model. `Support::Unknown` is a valid answer, and
+- Say in `capabilities` only what is known about the model. `catalog.rs` asks the service, and what the
+  user wrote wins. `Support::Unknown` is a valid answer, and
   the loop then offers tools.
 - Dropping the stream must abort the request: that is how a turn is cancelled.
 - Send tool results in the field that the API reserves for them, never as text from the user. See

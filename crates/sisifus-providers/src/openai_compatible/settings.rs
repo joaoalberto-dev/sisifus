@@ -30,7 +30,7 @@ pub struct OpenAiCompatibleSettings {
     /// How long to wait before repeating a refused request for the first time. Each further
     /// wait is twice as long. Tests use milliseconds.
     pub first_retry_delay: Duration,
-    /// What is known about the model.
+    /// What the user knows about the model. It wins over what the service says.
     pub capabilities: ModelCapabilities,
 }
 
@@ -63,6 +63,7 @@ pub enum SettingsError {
 /// Settings that were found to be valid, in the types of the HTTP library.
 pub(super) struct Checked {
     pub(super) chat: Url,
+    pub(super) models: Url,
     headers: HeaderMap,
     local: bool,
 }
@@ -92,13 +93,13 @@ impl OpenAiCompatibleSettings {
     }
 
     pub(super) fn check(&self) -> Result<Checked, SettingsError> {
-        let (chat, local) = self.check_url()?;
+        let (base, local) = self.check_url()?;
         if self.idle_timeout.is_zero() {
             return Err(SettingsError::IdleTimeout);
         }
         let mut headers = self.check_headers()?;
         if let Some(key) = &self.api_key {
-            if chat.scheme() != "https" && !local {
+            if base.scheme() != "https" && !local {
                 return Err(SettingsError::UnencryptedKey);
             }
             headers.insert(AUTHORIZATION, authorization(key)?);
@@ -108,17 +109,17 @@ impl OpenAiCompatibleSettings {
             value.set_sensitive(true);
         }
         Ok(Checked {
-            chat,
+            chat: below(&base, "chat/completions"),
+            models: below(&base, "models"),
             headers,
             local,
         })
     }
 
-    /// Returns the address for conversations, and whether it is on this machine.
+    /// Returns the base address, and whether it is on this machine.
     fn check_url(&self) -> Result<(Url, bool), SettingsError> {
         let invalid = SettingsError::BaseUrl;
-        let mut url =
-            Url::parse(&self.base_url).map_err(|_| invalid("is not a complete address"))?;
+        let url = Url::parse(&self.base_url).map_err(|_| invalid("is not a complete address"))?;
         if !matches!(url.scheme(), "http" | "https") {
             return Err(invalid("must start with http:// or https://"));
         }
@@ -129,8 +130,6 @@ impl OpenAiCompatibleSettings {
             return Err(invalid("must not contain ? or #"));
         }
         let local = url.host_str().is_some_and(is_this_machine);
-        let path = format!("{}/chat/completions", url.path().trim_end_matches('/'));
-        url.set_path(&path);
         Ok((url, local))
     }
 
@@ -192,6 +191,13 @@ impl Checked {
     }
 }
 
+/// Extends an address, whether or not it ends with a slash.
+fn below(base: &Url, path: &str) -> Url {
+    let mut url = base.clone();
+    url.set_path(&format!("{}/{path}", base.path().trim_end_matches('/')));
+    url
+}
+
 fn authorization(key: &SecretString) -> Result<HeaderValue, SettingsError> {
     let key = key.expose_secret();
     if key.is_empty() {
@@ -231,13 +237,14 @@ mod tests {
     }
 
     #[test]
-    fn the_address_of_a_conversation_extends_the_base() {
+    fn the_addresses_extend_the_base() {
         for base in ["https://example.com/api/v1", "https://example.com/api/v1/"] {
             let checked = settings(base).check().unwrap();
             assert_eq!(
                 checked.chat.as_str(),
                 "https://example.com/api/v1/chat/completions"
             );
+            assert_eq!(checked.models.as_str(), "https://example.com/api/v1/models");
         }
     }
 

@@ -229,7 +229,10 @@ mod tests {
                  id = \"local\"\n\
                  kind = \"openai_compatible\"\n\
                  base_url = \"http://{}/v1\"\n\
-                 default_model = \"model\"\n",
+                 default_model = \"model\"\n\
+                 [[providers.models]]\n\
+                 id = \"model\"\n\
+                 tools = true\n",
                 server.local_addr().unwrap()
             ),
         )

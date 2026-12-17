@@ -48,6 +48,11 @@ impl Reporter {
         cleaned
     }
 
+    /// Names the cause of an error of the HTTP library, for the log.
+    pub(super) fn cause(&self, error: &reqwest::Error) -> String {
+        self.clean(&innermost(error))
+    }
+
     /// Explains why there was no response at all.
     pub(super) fn no_response(&self, error: &reqwest::Error, url: &Url) -> ProviderError {
         let detail = if error.is_connect() {

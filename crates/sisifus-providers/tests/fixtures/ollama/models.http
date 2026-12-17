@@ -1,0 +1,4 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"object":"list","data":[{"id":"dolphin-llama3:8b","object":"model","created":1797427591,"owned_by":"library"},{"id":"qwen3:4b","object":"model","created":1797424284,"owned_by":"library"}]}

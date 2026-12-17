@@ -23,6 +23,7 @@ pub(crate) struct Connection {
     socket: TcpStream,
     /// The request line and the headers.
     pub(crate) head: String,
+    /// `null` if the request has none.
     pub(crate) body: serde_json::Value,
 }
 
@@ -50,12 +51,13 @@ impl Server {
             let Some((head, body)) = text.split_once("\r\n\r\n") else {
                 continue;
             };
-            let length: usize = head
+            let Some(length) = head
                 .lines()
                 .find_map(|line| line.strip_prefix("content-length: "))
-                .expect("the request has no length")
-                .parse()
-                .unwrap();
+            else {
+                break (head.to_owned(), serde_json::Value::Null);
+            };
+            let length: usize = length.parse().unwrap();
             if body.len() >= length {
                 break (head.to_owned(), serde_json::from_str(body).unwrap());
             }
