@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FollowMode,
-    InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Render, Styled, Task,
-    Window, div, list,
+    InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Render, SharedString,
+    Styled, Task, Window, div, list,
 };
 use sisifus_core::{SessionEvent, ToolOutcome};
 use tokio::sync::mpsc;
@@ -23,11 +23,24 @@ use crate::{
 /// provider can stream hundreds of deltas per second, and each update costs a layout.
 const BATCH_WINDOW: Duration = Duration::from_millis(16);
 
+/// Whether messages can be sent.
+enum State {
+    /// The engine is still connecting.
+    Starting,
+    Ready {
+        provider_id: String,
+        model: String,
+    },
+    /// The engine failed and does not come back.
+    Stopped,
+}
+
 pub(crate) struct ChatView {
     engine: EngineHandle,
     transcript: Transcript,
     list: ListState,
     input: Entity<TextInput>,
+    state: State,
     /// Cancels the running turn. `None` when the engine is idle.
     turn: Option<CancellationToken>,
     /// Whether the last thing the model did was to start reasoning.
@@ -65,6 +78,7 @@ impl ChatView {
             transcript: Transcript::default(),
             list,
             input: cx.new(|cx| TextInput::new("Write a message and press Enter", cx)),
+            state: State::Starting,
             turn: None,
             thinking: false,
             _receiver: receiver,
@@ -78,6 +92,10 @@ impl ChatView {
 
         for message in batch {
             let changed = match message {
+                EngineMessage::Connected { provider_id, model } => {
+                    self.state = State::Ready { provider_id, model };
+                    None
+                }
                 EngineMessage::Event(event) => {
                     self.thinking = matches!(event, SessionEvent::ReasoningStarted { .. });
                     if matches!(event, SessionEvent::TurnFinished { .. }) {
@@ -86,6 +104,7 @@ impl ChatView {
                     self.transcript.apply(event)
                 }
                 EngineMessage::Failed(message) => {
+                    self.state = State::Stopped;
                     self.turn = None;
                     self.thinking = false;
                     Some(self.transcript.push_error(message))
@@ -104,12 +123,20 @@ impl ChatView {
     }
 
     fn submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
-        // Keeps the text, so that it can be sent when the running turn ends.
-        if self.turn.is_some() || self.input.read(cx).text().trim().is_empty() {
+        // Keeps the text, so that it can be sent when the engine is ready for it.
+        if !matches!(self.state, State::Ready { .. }) || self.turn.is_some() {
             return;
         }
-        let text = self.input.update(cx, |input, cx| input.take(window, cx));
-        self.turn = self.engine.start_turn(text);
+        let text = self.input.read(cx).text().to_owned();
+        if text.trim().is_empty() {
+            return;
+        }
+        // Fails if the engine has just stopped. The message that says so is on its way.
+        let Some(turn) = self.engine.start_turn(text) else {
+            return;
+        };
+        self.turn = Some(turn);
+        self.input.update(cx, |input, cx| input.take(window, cx));
         self.list.scroll_to_end();
         cx.notify();
     }
@@ -122,11 +149,17 @@ impl ChatView {
     }
 
     /// Returns the line below the message field.
-    fn hint(&self) -> &'static str {
-        match (&self.turn, self.thinking) {
-            (None, _) => "Ready",
-            (Some(_), false) => "Running. Press Esc to cancel.",
-            (Some(_), true) => "Thinking... Press Esc to cancel.",
+    fn hint(&self) -> SharedString {
+        match (&self.state, &self.turn) {
+            (State::Starting, _) => "Starting...".into(),
+            (State::Stopped, _) => "Stopped. Fix the problem above and start Sisifus again.".into(),
+            (State::Ready { .. }, Some(_)) if self.thinking => {
+                "Thinking... Press Esc to cancel.".into()
+            }
+            (State::Ready { .. }, Some(_)) => "Running. Press Esc to cancel.".into(),
+            (State::Ready { provider_id, model }, None) => {
+                format!("Ready · {provider_id} · {model}").into()
+            }
         }
     }
 
@@ -234,12 +267,42 @@ mod tests {
     }
 
     impl FakeEngine {
+        fn connect(&self) {
+            let message = EngineMessage::Connected {
+                provider_id: "openrouter".into(),
+                model: "vendor/model".into(),
+            };
+            self.messages.send(message).unwrap();
+        }
+
+        fn fail(&self, message: &str) {
+            let message = EngineMessage::Failed(message.into());
+            self.messages.send(message).unwrap();
+        }
+
         fn send(&self, event: SessionEvent) {
             self.messages.send(EngineMessage::Event(event)).unwrap();
         }
     }
 
+    /// Lets the view receive what the engine sent.
+    fn settle(cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(BATCH_WINDOW);
+        cx.run_until_parked();
+    }
+
+    /// Opens a window whose engine is ready.
     fn open(cx: &mut TestAppContext) -> (Entity<ChatView>, FakeEngine, &mut VisualTestContext) {
+        let (chat, engine, cx) = open_starting(cx);
+        engine.connect();
+        settle(cx);
+        (chat, engine, cx)
+    }
+
+    /// Opens a window whose engine is still connecting.
+    fn open_starting(
+        cx: &mut TestAppContext,
+    ) -> (Entity<ChatView>, FakeEngine, &mut VisualTestContext) {
         cx.update(|cx| app::init(cx).unwrap());
         let (turns, turn_requests) = mpsc::unbounded_channel();
         let (message_sender, messages) = mpsc::unbounded_channel();
@@ -352,15 +415,71 @@ mod tests {
     #[gpui::test]
     fn an_engine_failure_is_shown(cx: &mut TestAppContext) {
         let (chat, engine, cx) = open(cx);
-        engine
-            .messages
-            .send(EngineMessage::Failed("disk full".into()))
-            .unwrap();
-        cx.executor().advance_clock(BATCH_WINDOW);
-        cx.run_until_parked();
+        engine.fail("disk full");
+        settle(cx);
 
         chat.read_with(cx, |chat, _| {
             assert_eq!(chat.transcript.items(), [Item::Error("disk full".into())]);
+        });
+    }
+
+    #[gpui::test]
+    fn the_line_shows_the_state_of_the_engine(cx: &mut TestAppContext) {
+        let (chat, engine, cx) = open_starting(cx);
+        let hint = |cx: &mut VisualTestContext| {
+            settle(cx);
+            chat.read_with(cx, |chat, _| chat.hint())
+        };
+
+        assert_eq!(hint(cx), "Starting...");
+        engine.connect();
+        assert_eq!(hint(cx), "Ready · openrouter · vendor/model");
+        engine.fail("disk full");
+        assert_eq!(
+            hint(cx),
+            "Stopped. Fix the problem above and start Sisifus again."
+        );
+    }
+
+    #[gpui::test]
+    fn the_text_is_kept_until_it_can_be_sent(cx: &mut TestAppContext) {
+        let (chat, mut engine, cx) = open_starting(cx);
+        let text = |cx: &mut VisualTestContext| {
+            chat.read_with(cx, |chat, cx| chat.input.read(cx).text().to_owned())
+        };
+
+        cx.simulate_input("hello");
+        cx.simulate_keystrokes("enter");
+        assert!(engine.turns.try_recv().is_err());
+        assert_eq!(text(cx), "hello");
+
+        engine.connect();
+        settle(cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(engine.turns.try_recv().unwrap().input, "hello");
+        assert_eq!(text(cx), "");
+
+        // The engine fails during the turn, and the next message has nowhere to go.
+        engine.fail("disk full");
+        settle(cx);
+        cx.simulate_input("again");
+        cx.simulate_keystrokes("enter");
+        assert!(engine.turns.try_recv().is_err());
+        assert_eq!(text(cx), "again");
+    }
+
+    #[gpui::test]
+    fn the_text_is_kept_if_the_engine_has_just_stopped(cx: &mut TestAppContext) {
+        let (chat, engine, cx) = open(cx);
+        // Nothing has told the view yet.
+        drop(engine.turns);
+
+        cx.simulate_input("hello");
+        cx.simulate_keystrokes("enter");
+
+        chat.read_with(cx, |chat, cx| {
+            assert_eq!(chat.input.read(cx).text(), "hello");
+            assert!(chat.turn.is_none());
         });
     }
 }

@@ -4,8 +4,8 @@ Sisifus is an AI harness: it sends a conversation to a language model, runs the 
 asks for, returns the results, and repeats until the model gives a final reply. This document
 describes the code as it is today. The reasons are in [`docs/adr/`](docs/adr/).
 
-The loop is complete, with one harmless tool. `sisifus-cli` talks to the model that the user
-configured. `sisifus-ui` still uses a fake provider that plays back a script.
+The loop is complete, with one harmless tool. Both binaries talk to the model that the user
+configured.
 
 ## Vocabulary
 

@@ -1,9 +1,9 @@
 //! The tokio side of the application: owns the session and runs its turns.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc};
 
+use sisifus_config::Connection;
 use sisifus_core::{EventSink, Session, SessionEvent, SinkError};
-use sisifus_providers::FakeProvider;
 use sisifus_store::SessionLog;
 use sisifus_tools::{AllowList, Echo, ToolRegistry};
 use tokio::{
@@ -11,9 +11,6 @@ use tokio::{
     sync::{mpsc, oneshot},
 };
 use tokio_util::sync::CancellationToken;
-
-/// Makes the scripted replies slow enough to watch and to cancel.
-const FAKE_DELAY: Duration = Duration::from_millis(60);
 
 /// The ends of the channels that the interface uses to talk to the engine.
 pub(crate) struct Engine {
@@ -38,6 +35,8 @@ pub(crate) struct TurnRequest {
 /// What the engine reports to the interface.
 #[derive(Debug)]
 pub(crate) enum EngineMessage {
+    /// The engine is ready for turns. This is the first message, unless it fails.
+    Connected { provider_id: String, model: String },
     /// Something happened in the session. It is already on disk.
     Event(SessionEvent),
     /// The engine cannot go on. No message follows.
@@ -57,7 +56,13 @@ impl EngineHandle {
 }
 
 /// Starts the engine on `runtime`. Returns at once.
-pub(crate) fn start(runtime: &Runtime, sessions: PathBuf) -> Engine {
+///
+/// `connect` chooses the provider. It may read files: it runs on a thread of its own.
+pub(crate) fn start(
+    runtime: &Runtime,
+    sessions: PathBuf,
+    connect: impl FnOnce() -> anyhow::Result<Connection> + Send + 'static,
+) -> Engine {
     let (turns, turn_requests) = mpsc::unbounded_channel();
     // Unbounded because `EventSink::emit` cannot wait. The interface drains it every
     // frame, so it never holds more than a few events.
@@ -69,6 +74,7 @@ pub(crate) fn start(runtime: &Runtime, sessions: PathBuf) -> Engine {
     runtime.spawn(async move {
         let result = run(
             sessions,
+            connect,
             turn_requests,
             engine_shutdown,
             message_sender.clone(),
@@ -92,22 +98,36 @@ pub(crate) fn start(runtime: &Runtime, sessions: PathBuf) -> Engine {
 
 async fn run(
     sessions: PathBuf,
+    connect: impl FnOnce() -> anyhow::Result<Connection> + Send + 'static,
     mut turns: mpsc::UnboundedReceiver<TurnRequest>,
     shutdown: CancellationToken,
     messages: mpsc::UnboundedSender<EngineMessage>,
 ) -> anyhow::Result<()> {
+    let connecting = tokio::task::spawn_blocking(connect);
+    let Some(connection) = shutdown.run_until_cancelled(connecting).await else {
+        return Ok(());
+    };
+    // Before the log is created, so that a mistake in the configuration leaves no empty one.
+    let Connection {
+        provider,
+        provider_id,
+        model,
+    } = connection??;
+
     let log = SessionLog::create(&sessions)?;
-    tracing::info!(path = %log.path().display(), "session started");
+    tracing::info!(provider_id, model, path = %log.path().display(), "session started");
 
     let mut tools = ToolRegistry::default();
     tools.register(Echo)?;
     let mut session = Session::new(
         log.id().clone(),
-        Arc::new(FakeProvider::demo().with_delay(FAKE_DELAY)),
+        provider,
         Arc::new(tools),
         Arc::new(AllowList::new([Echo::NAME])),
     );
 
+    // Fails only if the window is gone, and then the loop below ends too.
+    let _ = messages.send(EngineMessage::Connected { provider_id, model });
     let mut sink = InterfaceSink { log, messages };
     while let Some(Some(turn)) = shutdown.run_until_cancelled(turns.recv()).await {
         session
@@ -134,19 +154,35 @@ impl EventSink for InterfaceSink {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, sync::mpsc::channel, time::Duration};
 
     use sisifus_core::TurnOutcome;
+    use sisifus_providers::FakeProvider;
+    use tempfile::TempDir;
 
     use super::*;
 
+    /// A scripted provider that is slow enough to be cancelled.
+    fn connect() -> anyhow::Result<Connection> {
+        Ok(Connection {
+            provider: Arc::new(FakeProvider::demo().with_delay(Duration::from_millis(60))),
+            provider_id: "fake".into(),
+            model: "script".into(),
+        })
+    }
+
     #[test]
     fn shutting_down_cancels_the_turn_and_completes_the_log() {
-        let directory = std::env::temp_dir().join(format!("sisifus-ui-{}", std::process::id()));
+        let directory = TempDir::new().unwrap();
         let runtime = Runtime::new().unwrap();
-        let mut engine = start(&runtime, directory.clone());
+        let mut engine = start(&runtime, directory.path().into(), connect);
 
         runtime.block_on(async {
+            assert!(matches!(
+                engine.messages.recv().await,
+                Some(EngineMessage::Connected { provider_id, model })
+                    if provider_id == "fake" && model == "script"
+            ));
             engine.handle.start_turn("hi".into()).unwrap();
             assert!(matches!(
                 engine.messages.recv().await,
@@ -165,6 +201,41 @@ mod tests {
                 ..
             })
         ));
-        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_mistake_in_the_configuration_is_reported_and_leaves_no_log() {
+        let directory = TempDir::new().unwrap();
+        let sessions = directory.path().join("sessions");
+        let runtime = Runtime::new().unwrap();
+        let mut engine = start(&runtime, sessions.clone(), || anyhow::bail!("no model"));
+
+        runtime.block_on(async {
+            assert!(matches!(
+                engine.messages.recv().await,
+                Some(EngineMessage::Failed(message)) if message == "no model"
+            ));
+            assert!(engine.messages.recv().await.is_none());
+        });
+
+        assert!(engine.handle.start_turn("hi".into()).is_none());
+        assert!(!sessions.exists());
+    }
+
+    #[test]
+    fn the_window_can_close_while_the_engine_is_connecting() {
+        let directory = TempDir::new().unwrap();
+        let runtime = Runtime::new().unwrap();
+        let (release, blocked) = channel::<()>();
+        let engine = start(&runtime, directory.path().into(), move || {
+            // Ends when the test does.
+            let _ = blocked.recv();
+            connect()
+        });
+
+        engine.handle.shutdown.cancel();
+
+        assert!(runtime.block_on(engine.finished).is_err());
+        drop(release);
     }
 }

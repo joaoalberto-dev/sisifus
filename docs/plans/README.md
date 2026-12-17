@@ -4,9 +4,7 @@ A feature that takes more than one small pull request starts as a plan in this d
 written and reviewed before the code. Finding a wrong assumption in a page of text is cheaper
 than finding it in an implementation.
 
-Current plans:
-
-- [0001: a real model provider](0001-real-provider.md)
+There are no plans at the moment. The next one is number 0002.
 
 ## Writing a plan
 

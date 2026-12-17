@@ -1,8 +1,7 @@
 # sisifus-config
 
 Reads `config.toml`, saves keys in `credentials.json`, and builds the chosen provider with its key. The
-reasons are in `docs/adr/0010-configuration-file.md` and `docs/adr/0011-saved-keys.md`. Only
-`sisifus-cli` uses this crate so far.
+reasons are in `docs/adr/0010-configuration-file.md` and `docs/adr/0011-saved-keys.md`.
 
 ## Dependencies
 
