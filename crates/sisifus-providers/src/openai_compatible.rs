@@ -3,6 +3,7 @@
 //!
 //! It has no branches per service. See `docs/adr/0009-one-chat-completions-adapter.md`.
 
+mod catalog;
 mod error;
 mod request;
 mod response;
@@ -20,7 +21,9 @@ use reqwest::{
     Client, Response, Url,
     header::{CONTENT_TYPE, HeaderValue},
 };
-use sisifus_core::{ModelCapabilities, Provider, ProviderError, ProviderRequest, ProviderStream};
+use sisifus_core::{
+    ModelCapabilities, Provider, ProviderError, ProviderRequest, ProviderStream, Support,
+};
 
 pub use settings::{OpenAiCompatibleSettings, SettingsError};
 
@@ -38,6 +41,7 @@ pub struct OpenAiCompatible {
     connection: Arc<Connection>,
     first_retry_delay: Duration,
     model: String,
+    /// What the user said. The catalog of the service completes it.
     capabilities: ModelCapabilities,
 }
 
@@ -45,6 +49,7 @@ pub struct OpenAiCompatible {
 struct Connection {
     client: Client,
     chat: Url,
+    models: Url,
     reporter: Arc<Reporter>,
 }
 
@@ -60,6 +65,7 @@ impl OpenAiCompatible {
             connection: Arc::new(Connection {
                 client: checked.client(settings.idle_timeout)?,
                 chat: checked.chat,
+                models: checked.models,
                 reporter: Arc::new(Reporter::new(settings.api_key, settings.idle_timeout)),
             }),
             first_retry_delay: settings.first_retry_delay,
@@ -91,7 +97,31 @@ impl Provider for OpenAiCompatible {
     }
 
     fn capabilities(&self) -> BoxFuture<'_, ModelCapabilities> {
-        std::future::ready(self.capabilities.clone()).boxed()
+        async move {
+            // Only the support for tools has an effect so far, so if the user decided it,
+            // there is nothing to ask.
+            if self.capabilities.tools != Support::Unknown {
+                return self.capabilities.clone();
+            }
+            let connection = &self.connection;
+            let catalog = catalog::look_up(
+                &connection.client,
+                &connection.models,
+                &self.model,
+                catalog::TIME_LIMIT,
+                &connection.reporter,
+            )
+            .await;
+            match catalog {
+                Ok(catalog) => catalog::merge(&self.capabilities, &catalog),
+                Err(reason) => {
+                    // Not a notice, because nothing changes for the user: tools are offered.
+                    tracing::warn!(reason, "the catalog of models could not be read");
+                    self.capabilities.clone()
+                }
+            }
+        }
+        .boxed()
     }
 }
 

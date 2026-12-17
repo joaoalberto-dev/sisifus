@@ -99,8 +99,11 @@ cargo run -p sisifus-cli -- --provider ollama --model qwen3:4b "Hello there"
   Ollama on your machine, it stays there.
 - **Busy models:** free models are often overloaded. Sisifus tries up to 5 times and says so each time.
   If that is not enough, choose another model.
-- **Models without tools:** Ollama refuses a request with tools if the model does not support them.
-  Set `tools = false` for that model in `config.toml`.
+- **Models without tools:** OpenRouter says which models support tools, and Sisifus then offers none
+  to the others. Ollama does not say it, and refuses the request. Set `tools = false` for that model
+  in `config.toml`.
+- **First message:** Sisifus reads the list of models of the service before it, which can take a moment.
+  If the file sets `tools` for the model, this is skipped.
 - **Models that reason:** Sisifus does not send the earlier reasoning back with the result of a tool.
   Some models may refuse tools because of that, or use them worse.
 - **Long conversations:** Ollama forgets the oldest messages without saying so when the conversation

@@ -20,7 +20,8 @@ use std::{
 use futures::{FutureExt, StreamExt, future::join};
 use serde_json::json;
 use sisifus_core::{
-    Message, Notice, Provider, ProviderError, ProviderEvent, ProviderRequest, ToolCall, ToolCallId,
+    Message, ModelCapabilities, Notice, Provider, ProviderError, ProviderEvent, ProviderRequest,
+    Support, ToolCall, ToolCallId,
 };
 use sisifus_providers::{OpenAiCompatible, OpenAiCompatibleSettings};
 use support::Server;
@@ -601,6 +602,117 @@ async fn redirects_are_not_followed() {
 
     assert!(matches!(error, ProviderError::InvalidRequest(_)), "{error}");
     assert!(!other.has_connection().await);
+}
+
+/// Asks what the model supports. The server answers as if it had only the catalog.
+async fn capabilities_of(model: &str, catalog: &str) -> ModelCapabilities {
+    let server = Server::start().await;
+    let mut settings = settings(&server);
+    settings.model = model.into();
+    let provider = OpenAiCompatible::new(settings).unwrap();
+    let answer = async { server.accept().await.replay(catalog).await };
+    join(provider.capabilities(), answer).await.0
+}
+
+#[tokio::test]
+async fn recorded_catalogs_of_both_services_are_understood() {
+    let known = |tools, vision, context_window| ModelCapabilities {
+        tools,
+        tool_call_streaming: Support::Unknown,
+        vision,
+        context_window: Some(context_window),
+    };
+    let openrouter = recording!("openrouter/models");
+
+    assert_eq!(
+        capabilities_of("nvidia/nemotron-3.5-lightning:free", openrouter).await,
+        known(Support::Supported, Support::Unsupported, 1_000_000)
+    );
+    assert_eq!(
+        capabilities_of("~moonshotai/kimi-pro-latest", openrouter).await,
+        known(Support::Supported, Support::Supported, 770_000)
+    );
+    assert_eq!(
+        capabilities_of("ricursiveai/ripple-65b-preview", openrouter).await,
+        known(Support::Unsupported, Support::Unsupported, 131_072)
+    );
+    // Ollama only lists names.
+    assert_eq!(
+        capabilities_of("qwen3:4b", recording!("ollama/models")).await,
+        ModelCapabilities::default()
+    );
+}
+
+#[tokio::test]
+async fn the_catalog_is_asked_with_the_headers_and_completes_the_settings() {
+    let server = Server::start().await;
+    let mut settings = settings(&server);
+    settings.model = "nvidia/nemotron-3.5-lightning:free".into();
+    settings.api_key = Some(KEY.into());
+    settings.capabilities.context_window = Some(4096);
+    let provider = OpenAiCompatible::new(settings).unwrap();
+
+    let (capabilities, head) = join(provider.capabilities(), async {
+        let connection = server.accept().await;
+        let head = connection.head.clone();
+        connection.replay(recording!("openrouter/models")).await;
+        head
+    })
+    .await;
+
+    assert!(head.starts_with("GET /v1/models HTTP/1.1\r\n"), "{head}");
+    assert!(head.contains(&format!("authorization: Bearer {KEY}")));
+    assert_eq!(capabilities.tools, Support::Supported);
+    assert_eq!(capabilities.context_window, Some(4096));
+}
+
+#[tokio::test]
+async fn nothing_is_asked_when_the_settings_decide_about_tools() {
+    let server = Server::start().await;
+    for tools in [Support::Supported, Support::Unsupported] {
+        let mut settings = settings(&server);
+        settings.capabilities.tools = tools;
+        let provider = OpenAiCompatible::new(settings).unwrap();
+
+        assert_eq!(provider.capabilities().await.tools, tools);
+    }
+    assert!(!server.has_connection().await);
+}
+
+#[tokio::test]
+async fn a_catalog_that_cannot_be_read_leaves_the_model_unknown() {
+    let json = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n";
+    for response in [
+        BUSY,
+        "HTTP/1.1 404 Not Found\r\n\r\n",
+        &format!("{json}\r\n<html>"),
+        &format!("{json}Content-Length: 999\r\n\r\n{{\"data\":["),
+    ] {
+        assert_eq!(
+            capabilities_of("vendor/model", response).await,
+            ModelCapabilities::default()
+        );
+    }
+
+    let server = Server::start().await;
+    let provider = impatient(&server, Duration::from_millis(50));
+    let (silent, _connection) = join(provider.capabilities(), server.accept()).await;
+    assert_eq!(silent, ModelCapabilities::default());
+    drop(server);
+    assert_eq!(provider.capabilities().await, ModelCapabilities::default());
+}
+
+#[tokio::test]
+async fn dropping_the_lookup_closes_its_connection() {
+    let server = Server::start().await;
+    let provider = provider(&server);
+    let mut lookup = provider.capabilities();
+    let connection = tokio::select! {
+        result = &mut lookup => panic!("nothing was sent, but got {result:?}"),
+        connection = server.accept() => connection,
+    };
+    drop(lookup);
+    connection.wait_until_closed().await;
 }
 
 /// Keeps what is logged, to look for secrets.
