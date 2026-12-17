@@ -14,9 +14,9 @@ workspace = true
 anyhow.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+sisifus-config.workspace = true
 sisifus-core.workspace = true
 sisifus-platform.workspace = true
-sisifus-providers.workspace = true
 sisifus-store.workspace = true
 sisifus-tools.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
@@ -27,3 +27,5 @@ unicode-segmentation.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+sisifus-providers.workspace = true
+tempfile.workspace = true

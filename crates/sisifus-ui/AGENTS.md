@@ -38,6 +38,8 @@ releases, so what you remember about it may be wrong:
   views.
 - Write `secondary-` for Cmd or Ctrl, with `KeyBinding::load`. `KeyBinding::new` panics on it.
 - Tell `ListState` which rows changed, with `splice` and `remeasure_items`. It caches their heights.
+- Connect before creating the session log, and off the main thread: it reads files. `engine.rs` does both.
+- Take the text out of the field only when a turn has started, so that nothing the user wrote is lost.
 - Put logic that does not need GPUI in a file without GPUI, where it is easy to test.
 
 ## Tests

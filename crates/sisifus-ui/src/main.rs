@@ -13,6 +13,7 @@ mod theme;
 mod transcript;
 
 use gpui::QuitMode;
+use sisifus_config::{Directories, Selection};
 use sisifus_platform::AppDirs;
 use tracing_subscriber::EnvFilter;
 
@@ -23,12 +24,19 @@ fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let sessions = AppDirs::discover()?.data().join("sessions");
+    let dirs = AppDirs::discover()?;
+    let sessions = dirs.data().join("sessions");
+    let directories = Directories {
+        config: dirs.config().into(),
+        data: dirs.data().into(),
+    };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("engine")
         .build()?;
-    let engine = engine::start(&runtime, sessions);
+    let engine = engine::start(&runtime, sessions, move || {
+        Ok(sisifus_config::load(&directories)?.connect(&Selection::default())?)
+    });
 
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)

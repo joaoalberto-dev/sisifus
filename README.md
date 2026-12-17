@@ -3,9 +3,8 @@
 An AI harness in Rust: a loop that talks to a language model and runs the tools it requests, with
 a desktop interface built on [GPUI](https://gpui.rs). It targets Windows, macOS and Linux.
 
-This is an early version. In the terminal, it talks to real models through
-[OpenRouter](https://openrouter.ai) or through [Ollama](https://ollama.com) on your machine. The
-window still uses a fake model that plays back a fixed script. The only tool repeats its input.
+This is an early version. It talks to real models through [OpenRouter](https://openrouter.ai) or
+through [Ollama](https://ollama.com) on your machine. The only tool repeats its input.
 
 ## Requirements
 
@@ -48,7 +47,7 @@ cargo run -p sisifus-ui                    # opens the window
 cargo run -p sisifus-cli -- "Hello there"  # sends one message and logs what happens
 ```
 
-The terminal needs a provider first: see the next section.
+Both need a model first: see the next section.
 
 In the window, Enter sends the message and Esc cancels the reply. Cmd+Q (macOS) or Ctrl+Q quits.
 `RUST_LOG` selects what is logged, for example `RUST_LOG=debug`.
@@ -63,7 +62,7 @@ Each run creates a file with everything that happened in the session:
 
 ## Choose a model
 
-The first run of `sisifus-cli` creates `config.toml` and says where it is. Its comments explain every
+The first run creates `config.toml` and says where it is. Its comments explain every
 field. It already has OpenRouter and Ollama, but no model, because you have to choose one.
 
 | System  | Configuration                                         | Saved keys                                                 |
@@ -87,7 +86,8 @@ environment variable `OPENROUTER_API_KEY` exists, it is used instead. Never writ
 
 **Ollama** needs no key. `ollama list` shows the models that you have.
 
-Options choose another provider or model for one message:
+The window reads the configuration when it opens, so open it again after a change. It always uses the
+default provider and model. In the terminal, options choose others for one message:
 
 ```sh
 cargo run -p sisifus-cli -- --provider ollama --model qwen3:4b "Hello there"
