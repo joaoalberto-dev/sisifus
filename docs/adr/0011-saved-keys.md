@@ -33,6 +33,11 @@ Keys are saved in `credentials.json`, in the data directory of the system:
 This adds the dependency `tempfile`, which was already in `Cargo.lock`. Creating a private file and
 replacing another with it needs different code on each system, and a mistake there exposes a key.
 
+`sisifus-cli auth set` asks for the key. It never accepts one as an argument, because other programs
+can see arguments and shells save them. This adds the dependency `rpassword`, which reads a line from
+the terminal without showing it. Our own code would need `unsafe` calls to each system, which this
+workspace denies.
+
 ## Alternatives considered
 
 - **Only environment variables.** They do not work for a window that was not opened from a shell.

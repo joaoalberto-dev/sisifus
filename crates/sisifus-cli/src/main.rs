@@ -1,17 +1,27 @@
-//! Runs one turn against the fake provider and logs every event.
+//! Runs one turn and logs every event, or manages the saved keys.
 //!
-//! Usage: `sisifus-cli [MESSAGE]...`. `RUST_LOG` selects what is logged.
+//! `arguments.rs` has the usage. `RUST_LOG` selects what is logged.
 
-use std::{path::Path, sync::Arc};
+mod arguments;
+
+use std::{
+    ffi::OsString,
+    io::{self, BufRead, IsTerminal},
+    path::Path,
+    sync::Arc,
+};
 
 use anyhow::Context;
-use sisifus_core::{EventSink, Session, SessionEvent, SinkError, TurnOutcome};
+use secrecy::SecretString;
+use sisifus_config::{Directories, Selection};
+use sisifus_core::{EventSink, Provider, Session, SessionEvent, SinkError, TurnOutcome};
 use sisifus_platform::AppDirs;
-use sisifus_providers::FakeProvider;
 use sisifus_store::SessionLog;
 use sisifus_tools::{AllowList, Echo, ToolRegistry};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
+
+use arguments::Command;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -21,13 +31,43 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let message = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
-    let message = if message.is_empty() {
-        "Hello!".into()
-    } else {
-        message
+    let arguments = std::env::args_os()
+        .skip(1)
+        .map(OsString::into_string)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| anyhow::anyhow!("an argument is not valid text"))?;
+    let command = arguments::parse(&arguments)?;
+    let dirs = AppDirs::discover()?;
+    let directories = Directories {
+        config: dirs.config().into(),
+        data: dirs.data().into(),
     };
 
+    match command {
+        Command::Turn { selection, message } => {
+            let cancel = cancel_on_interrupt();
+            let (outcome, log) = run_turn(&directories, &selection, message, &cancel).await?;
+            tracing::info!(path = %log.path().display(), "session saved");
+            anyhow::ensure!(outcome != TurnOutcome::Failed, "the turn failed");
+        }
+        Command::SaveKey { provider } => {
+            let config = sisifus_config::load(&directories)?;
+            config.save_key(&provider, &ask_for_key()?)?;
+            tracing::info!(provider, "key saved");
+        }
+        Command::RemoveKey { provider } => {
+            let config = sisifus_config::load(&directories)?;
+            if config.remove_key(&provider)? {
+                tracing::info!(provider, "key removed");
+            } else {
+                tracing::info!(provider, "there was no saved key");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cancel_on_interrupt() -> CancellationToken {
     let cancel = CancellationToken::new();
     let cancel_on_interrupt = cancel.clone();
     // Lives until the process exits: there is nothing to clean up in waiting for a signal.
@@ -37,16 +77,51 @@ async fn main() -> anyhow::Result<()> {
             Err(error) => tracing::warn!(%error, "Ctrl-C will not cancel the turn cleanly"),
         }
     });
+    cancel
+}
 
-    let sessions = AppDirs::discover()?.data().join("sessions");
-    let (outcome, log) = run(&sessions, message, &cancel).await?;
-    tracing::info!(path = %log.path().display(), "session saved");
-    anyhow::ensure!(outcome != TurnOutcome::Failed, "the turn failed");
-    Ok(())
+/// Asks for a key without showing it. If the input is not a terminal, reads its first line,
+/// so that a password manager can provide the key.
+fn ask_for_key() -> anyhow::Result<SecretString> {
+    let stdin = io::stdin();
+    if stdin.is_terminal() {
+        rpassword::prompt_password("Key (it will not be shown): ")
+            .map(Into::into)
+            .context("could not read the key")
+    } else {
+        read_line(stdin.lock())
+    }
+}
+
+fn read_line(mut input: impl BufRead) -> anyhow::Result<SecretString> {
+    let mut line = String::new();
+    input
+        .read_line(&mut line)
+        .context("could not read the key")?;
+    Ok(line.into())
+}
+
+/// Connects to the selected provider and runs one turn. A mistake in the configuration
+/// leaves no session log, because nothing happened yet.
+async fn run_turn(
+    directories: &Directories,
+    selection: &Selection,
+    message: String,
+    cancel: &CancellationToken,
+) -> anyhow::Result<(TurnOutcome, SessionLog)> {
+    let connection = sisifus_config::load(directories)?.connect(selection)?;
+    tracing::info!(
+        provider = connection.provider_id,
+        model = connection.model,
+        "provider selected"
+    );
+    let sessions = directories.data.join("sessions");
+    run(&sessions, connection.provider, message, cancel).await
 }
 
 async fn run(
     sessions: &Path,
+    provider: Arc<dyn Provider>,
     message: String,
     cancel: &CancellationToken,
 ) -> anyhow::Result<(TurnOutcome, SessionLog)> {
@@ -55,7 +130,7 @@ async fn run(
     tools.register(Echo)?;
     let mut session = Session::new(
         log.id().clone(),
-        Arc::new(FakeProvider::demo()),
+        provider,
         Arc::new(tools),
         Arc::new(AllowList::new([Echo::NAME])),
     );
@@ -78,18 +153,130 @@ impl EventSink for LoggingSink {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use secrecy::ExposeSecret;
+    use sisifus_providers::FakeProvider;
+    use tempfile::TempDir;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
     use super::*;
 
     #[tokio::test]
     async fn a_complete_session_is_persisted() {
-        let directory = std::env::temp_dir().join(format!("sisifus-cli-{}", std::process::id()));
+        let directory = TempDir::new().unwrap();
 
-        let (outcome, log) = run(&directory, "Hello!".into(), &CancellationToken::new())
-            .await
-            .unwrap();
+        let (outcome, log) = run(
+            directory.path(),
+            Arc::new(FakeProvider::demo()),
+            "Hello!".into(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
 
         assert_eq!(outcome, TurnOutcome::Completed);
-        insta::assert_snapshot!(std::fs::read_to_string(log.path()).unwrap());
-        std::fs::remove_dir_all(directory).unwrap();
+        insta::assert_snapshot!(fs::read_to_string(log.path()).unwrap());
+    }
+
+    fn directories(scratch: &TempDir) -> Directories {
+        Directories {
+            config: scratch.path().join("config"),
+            data: scratch.path().join("data"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mistake_in_the_configuration_leaves_no_session() {
+        let scratch = TempDir::new().unwrap();
+        let directories = directories(&scratch);
+
+        // A new configuration file has no model and no key yet.
+        let error = run_turn(
+            &directories,
+            &Selection::default(),
+            "hi".into(),
+            &CancellationToken::new(),
+        )
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+
+        assert!(error.contains("default_model"), "{error}");
+        assert!(error.contains("sisifus-cli auth set openrouter"), "{error}");
+        assert!(directories.config.join("config.toml").exists());
+        assert!(!directories.data.exists());
+    }
+
+    /// From the configuration file and a saved key to the reply in the log, with a server
+    /// inside the test.
+    #[tokio::test]
+    async fn the_configured_provider_answers_with_a_saved_key() {
+        let scratch = TempDir::new().unwrap();
+        let directories = directories(&scratch);
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        fs::create_dir_all(&directories.config).unwrap();
+        fs::write(
+            directories.config.join("config.toml"),
+            format!(
+                "schema_version = 1\n\
+                 default_provider = \"local\"\n\
+                 [[providers]]\n\
+                 id = \"local\"\n\
+                 kind = \"openai_compatible\"\n\
+                 base_url = \"http://{}/v1\"\n\
+                 default_model = \"model\"\n",
+                server.local_addr().unwrap()
+            ),
+        )
+        .unwrap();
+        let key = read_line("the-key\r\nsomething else\n".as_bytes()).unwrap();
+        sisifus_config::load(&directories)
+            .unwrap()
+            .save_key("local", &key)
+            .unwrap();
+
+        let answer = async {
+            let (mut socket, _) = server.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"}") {
+                assert_ne!(socket.read_buf(&mut request).await.unwrap(), 0);
+            }
+            let response = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+                data: {\"choices\":[{\"delta\":{\"content\":\"Hello!\"},\
+                \"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+            socket.write_all(response.as_bytes()).await.unwrap();
+            String::from_utf8(request).unwrap()
+        };
+        let cancel = CancellationToken::new();
+        let selection = Selection::default();
+        let turn = run_turn(&directories, &selection, "hi".into(), &cancel);
+        let (request, result) = tokio::join!(answer, turn);
+        let (outcome, log) = result.unwrap();
+
+        assert!(
+            request.contains("authorization: Bearer the-key\r\n"),
+            "{request}"
+        );
+        assert_eq!(outcome, TurnOutcome::Completed);
+        let log = fs::read_to_string(log.path()).unwrap();
+        assert!(
+            log.contains("\"assistant_message\",\"turn_id\":1,\"text\":\"Hello!\""),
+            "{log}"
+        );
+        assert!(!log.contains("the-key"));
+    }
+
+    #[test]
+    fn only_the_first_line_of_the_input_is_the_key() {
+        // `save_key` removes the spaces and refuses an empty key.
+        for (input, expected) in [("key\nmore\n", "key\n"), ("key", "key"), ("", "")] {
+            let key = read_line(input.as_bytes()).unwrap();
+            assert_eq!(key.expose_secret(), expected);
+        }
     }
 }

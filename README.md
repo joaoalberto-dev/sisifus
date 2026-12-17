@@ -3,8 +3,9 @@
 An AI harness in Rust: a loop that talks to a language model and runs the tools it requests, with
 a desktop interface built on [GPUI](https://gpui.rs). It targets Windows, macOS and Linux.
 
-This is the skeleton of the project. The loop, the interface, the session log and the permission
-checks work, but the model is fake: it plays back a fixed script. Nothing connects to the network.
+This is an early version. In the terminal, it talks to real models through
+[OpenRouter](https://openrouter.ai) or through [Ollama](https://ollama.com) on your machine. The
+window still uses a fake model that plays back a fixed script. The only tool repeats its input.
 
 ## Requirements
 
@@ -44,8 +45,10 @@ The commands are the same on every system.
 
 ```sh
 cargo run -p sisifus-ui                    # opens the window
-cargo run -p sisifus-cli -- "Hello there"  # runs one turn and logs its events
+cargo run -p sisifus-cli -- "Hello there"  # sends one message and logs what happens
 ```
+
+The terminal needs a provider first: see the next section.
 
 In the window, Enter sends the message and Esc cancels the reply. Cmd+Q (macOS) or Ctrl+Q quits.
 `RUST_LOG` selects what is logged, for example `RUST_LOG=debug`.
@@ -57,6 +60,51 @@ Each run creates a file with everything that happened in the session:
 | Linux   | `~/.local/share/sisifus/sessions`                        |
 | macOS   | `~/Library/Application Support/sisifus/sessions`         |
 | Windows | `%APPDATA%\sisifus\data\sessions`                        |
+
+## Choose a model
+
+The first run of `sisifus-cli` creates `config.toml` and says where it is. Its comments explain every
+field. It already has OpenRouter and Ollama, but no model, because you have to choose one.
+
+| System  | Configuration                                         | Saved keys                                                 |
+| ------- | ----------------------------------------------------- | ---------------------------------------------------------- |
+| Linux   | `~/.config/sisifus/config.toml`                       | `~/.local/share/sisifus/credentials.json`                  |
+| macOS   | `~/Library/Application Support/sisifus/config.toml`   | `~/Library/Application Support/sisifus/credentials.json`   |
+| Windows | `%APPDATA%\sisifus\config\config.toml`                | `%APPDATA%\sisifus\data\credentials.json`                  |
+
+**OpenRouter** needs a [key](https://openrouter.ai/settings/keys), and has
+[free models](https://openrouter.ai/models?q=free). Put the name of a model in `default_model`, and
+save the key:
+
+```sh
+cargo run -p sisifus-cli -- auth set openrouter     # asks for the key without showing it
+cargo run -p sisifus-cli -- auth remove openrouter  # removes it
+```
+
+The key is saved without encryption, in a file that other users of the computer cannot read. If the
+environment variable `OPENROUTER_API_KEY` exists, it is used instead. Never write the key in
+`config.toml`.
+
+**Ollama** needs no key. `ollama list` shows the models that you have.
+
+Options choose another provider or model for one message:
+
+```sh
+cargo run -p sisifus-cli -- --provider ollama --model qwen3:4b "Hello there"
+```
+
+### Good to know
+
+- **Privacy:** the whole conversation, including what tools return, is sent to the provider. With
+  Ollama on your machine, it stays there.
+- **Models without tools:** Ollama refuses a request with tools if the model does not support them.
+  Set `tools = false` for that model in `config.toml`.
+- **Models that reason:** Sisifus does not send the earlier reasoning back with the result of a tool.
+  Some models may refuse tools because of that, or use them worse.
+- **Long conversations:** Ollama forgets the oldest messages without saying so when the conversation
+  does not fit. Its limit can be as low as 4,096 tokens. The environment variable
+  `OLLAMA_CONTEXT_LENGTH` of the Ollama server changes it. OpenRouter removes text from the middle for
+  models with a limit of 8,192 tokens or less, and reports an error for the others.
 
 ## Development tools
 

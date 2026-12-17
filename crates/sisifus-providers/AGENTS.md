@@ -3,7 +3,7 @@
 Implementations of the `Provider` trait of `sisifus-core`:
 
 - `OpenAiCompatible` talks to services that imitate the Chat Completions API of OpenAI, such as
-  OpenRouter and Ollama. The binaries do not use it yet.
+  OpenRouter and Ollama. Only `sisifus-cli` uses it so far.
 - `FakeProvider` plays back a script and makes sessions deterministic.
 
 ## Dependencies

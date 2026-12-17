@@ -4,9 +4,8 @@ Sisifus is an AI harness: it sends a conversation to a language model, runs the 
 asks for, returns the results, and repeats until the model gives a final reply. This document
 describes the code as it is today. The reasons are in [`docs/adr/`](docs/adr/).
 
-What exists is the skeleton: the complete loop, with a fake provider that plays back a script
-and one harmless tool. An adapter for real models exists in `sisifus-providers`, and `sisifus-config`
-reads its configuration and keeps its keys, but the binaries do not use either yet.
+The loop is complete, with one harmless tool. `sisifus-cli` talks to the model that the user
+configured. `sisifus-ui` still uses a fake provider that plays back a script.
 
 ## Vocabulary
 
