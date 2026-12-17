@@ -8,10 +8,11 @@ use sse_stream::SseStream;
 
 use super::{
     error::{Failure, Reporter},
+    retry::Problem,
     tool_calls::{self, Fragment, PartialCall},
 };
 
-type Event = Result<ProviderEvent, ProviderError>;
+type Event = Result<ProviderEvent, Problem>;
 
 /// Translates the bytes of a response to events. Ends after the first error.
 pub(super) fn events<B, D, E>(bytes: B, reporter: Arc<Reporter>) -> impl Stream<Item = Event> + Send
@@ -55,6 +56,7 @@ where
 struct Reply {
     reporter: Arc<Reporter>,
     reasoned: bool,
+    has_text: bool,
     /// Kept until the reply ends, because half a call must never run.
     calls: Vec<PartialCall>,
     finish_reason: Option<String>,
@@ -66,6 +68,7 @@ impl Reply {
         Self {
             reporter,
             reasoned: false,
+            has_text: false,
             calls: Vec::new(),
             finish_reason: None,
             ended: false,
@@ -73,7 +76,7 @@ impl Reply {
     }
 
     /// Reads the data of one event.
-    fn data(&mut self, data: &str) -> Result<Vec<ProviderEvent>, ProviderError> {
+    fn data(&mut self, data: &str) -> Result<Vec<ProviderEvent>, Problem> {
         match data {
             "" => return Ok(Vec::new()),
             "[DONE]" => return self.end(),
@@ -84,7 +87,15 @@ impl Reply {
             |_| ProviderError::InvalidResponse("an event of the reply is not valid".into());
         let data: Value = serde_json::from_str(data).map_err(invalid)?;
         if let Some(failure) = Failure::from_body(&data) {
-            return Err(self.reporter.in_reply(&failure));
+            let error = self.reporter.in_reply(&failure);
+            // Repeating the request after that would show the text twice, or throw away
+            // work that the user may have paid for.
+            let has_content = self.reasoned || self.has_text || !self.calls.is_empty();
+            return Err(if has_content {
+                error.into()
+            } else {
+                Problem::refused(error, None)
+            });
         }
         let chunk: Chunk = serde_json::from_value(data).map_err(invalid)?;
 
@@ -102,6 +113,7 @@ impl Reply {
             tool_calls::add(&mut self.calls, fragment);
         }
         if let Some(text) = delta.content.filter(|text| !text.is_empty()) {
+            self.has_text = true;
             events.push(ProviderEvent::TextDelta(text));
         }
         // OpenRouter repeats the reason in a last event, so it does not end the reply.
@@ -112,16 +124,16 @@ impl Reply {
     }
 
     /// Reacts to a connection that failed.
-    fn broken(&mut self, error: &sse_stream::Error) -> Result<Vec<ProviderEvent>, ProviderError> {
+    fn broken(&mut self, error: &sse_stream::Error) -> Result<Vec<ProviderEvent>, Problem> {
         if self.finish_reason.is_some() && matches!(error, sse_stream::Error::Body(_)) {
             // Everything had arrived. Only the mark of the end is missing.
             return self.end();
         }
-        Err(self.reporter.broken_stream(error))
+        Err(self.reporter.broken_stream(error).into())
     }
 
     /// Ends the reply, with or without `[DONE]`.
-    fn end(&mut self) -> Result<Vec<ProviderEvent>, ProviderError> {
+    fn end(&mut self) -> Result<Vec<ProviderEvent>, Problem> {
         self.ended = true;
         let calls = std::mem::take(&mut self.calls);
         let mut events = Vec::new();
@@ -129,18 +141,21 @@ impl Reply {
             None => {
                 return Err(ProviderError::StreamInterrupted(
                     "the stream ended before the reply was complete".into(),
-                ));
+                )
+                .into());
             }
             Some("error") => {
                 return Err(ProviderError::ProviderUnavailable(
                     "the server reported an error without saying why".into(),
-                ));
+                )
+                .into());
             }
             Some("length") if !calls.is_empty() => {
                 // Which call was cut cannot be known, so none may run.
                 return Err(ProviderError::InvalidResponse(
                     "the reply reached its length limit during a tool call".into(),
-                ));
+                )
+                .into());
             }
             Some("length") => events.push(ProviderEvent::Notice(Notice::ReplyTruncated)),
             // Calls in a reply that was stopped may be incomplete too.
@@ -198,8 +213,17 @@ mod tests {
 
     use super::*;
 
+    type Event = Result<ProviderEvent, ProviderError>;
+
     /// Plays a body that arrives in the given pieces.
     fn play(pieces: Vec<&[u8]>) -> Vec<Event> {
+        play_with_problems(pieces)
+            .into_iter()
+            .map(|event| event.map_err(|problem| problem.error))
+            .collect()
+    }
+
+    fn play_with_problems(pieces: Vec<&[u8]>) -> Vec<super::Event> {
         let reporter = Arc::new(Reporter::new(None, Duration::from_secs(120)));
         let bytes = stream::iter(pieces.into_iter().map(Ok::<_, Infallible>));
         // Nothing here waits, so the future is ready at once.
@@ -427,6 +451,16 @@ mod tests {
                 "{events:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_connection_that_is_lost_is_never_a_reason_to_repeat() {
+        // The request may have been counted, so only an explicit refusal is repeated.
+        let events = play_with_problems(vec![b": processing\n\n"]);
+
+        let problem = events.into_iter().next().unwrap().unwrap_err();
+        assert!(matches!(problem.error, ProviderError::StreamInterrupted(_)));
+        assert!(!problem.may_retry());
     }
 
     #[test]

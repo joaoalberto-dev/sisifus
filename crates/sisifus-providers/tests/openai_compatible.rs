@@ -3,22 +3,24 @@
 #![expect(
     clippy::unwrap_used,
     clippy::expect_used,
+    clippy::panic,
     reason = "clippy.toml allows them in test functions, but not in their helpers"
 )]
 
 mod support;
 
 use std::{
+    convert::Infallible,
     io,
     process::Command,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use futures::{StreamExt, future::join};
+use futures::{FutureExt, StreamExt, future::join};
 use serde_json::json;
 use sisifus_core::{
-    Message, Provider, ProviderError, ProviderEvent, ProviderRequest, ToolCall, ToolCallId,
+    Message, Notice, Provider, ProviderError, ProviderEvent, ProviderRequest, ToolCall, ToolCallId,
 };
 use sisifus_providers::{OpenAiCompatible, OpenAiCompatibleSettings};
 use support::Server;
@@ -38,7 +40,9 @@ macro_rules! recording {
 }
 
 fn settings(server: &Server) -> OpenAiCompatibleSettings {
-    OpenAiCompatibleSettings::new(server.url(), "vendor/model".into())
+    let mut settings = OpenAiCompatibleSettings::new(server.url(), "vendor/model".into());
+    settings.first_retry_delay = Duration::from_millis(10);
+    settings
 }
 
 fn provider(server: &Server) -> OpenAiCompatible {
@@ -62,12 +66,21 @@ async fn ask(provider: &OpenAiCompatible) -> Vec<Event> {
     provider.stream(request()).collect().await
 }
 
+/// Answers every request with the same response. Never ends.
+async fn answer_always(server: &Server, response: &str) -> Infallible {
+    loop {
+        server.accept().await.replay(response).await;
+    }
+}
+
 /// Asks a server that answers with the given response and closes the connection.
 async fn ask_for(response: &str) -> Vec<Event> {
     let server = Server::start().await;
     let provider = provider(&server);
-    let answer = async { server.accept().await.replay(response).await };
-    join(ask(&provider), answer).await.0
+    tokio::select! {
+        events = ask(&provider) => events,
+        never = answer_always(&server, response) => match never {},
+    }
 }
 
 async fn error_for(response: &str) -> ProviderError {
@@ -154,7 +167,7 @@ async fn recorded_replies_to_a_tool_result_are_understood() {
 
 #[tokio::test]
 async fn recorded_errors_are_explained() {
-    let mut errors = Vec::new();
+    let mut texts = Vec::new();
     for response in [
         recording!("openrouter/invalid_key"),
         recording!("openrouter/unknown_model"),
@@ -165,10 +178,22 @@ async fn recorded_errors_are_explained() {
         recording!("ollama/no_tools"),
         recording!("ollama/invalid_arguments"),
     ] {
-        errors.push(error_for(response).await.to_string());
+        let server = Server::start().await;
+        let provider = provider(&server);
+        let mut stream = provider.stream(request());
+        let first = tokio::select! {
+            event = stream.next() => event.unwrap(),
+            never = answer_always(&server, response) => match never {},
+        };
+        // An overloaded service gives a notice first, because the request will be repeated.
+        texts.push(match first {
+            Ok(ProviderEvent::Notice(notice)) => notice.to_string(),
+            Err(error) => error.to_string(),
+            Ok(event) => panic!("{event:?}"),
+        });
     }
 
-    insta::assert_snapshot!(errors.join("\n\n"));
+    insta::assert_snapshot!(texts.join("\n\n"));
 }
 
 #[tokio::test]
@@ -404,11 +429,12 @@ async fn an_endless_error_is_not_read_to_the_end() {
     let provider = provider(&server);
     let part = "x".repeat(1024);
 
+    // An error that is not repeated, so that there is only one connection.
     let events = tokio::select! {
         events = ask(&provider) => events,
         () = async {
             let mut connection = server.accept().await;
-            connection.write("HTTP/1.1 500 Oops\r\n\r\n").await;
+            connection.write("HTTP/1.1 400 Oops\r\n\r\n").await;
             for _ in 0..65 {
                 connection.write(&part).await;
             }
@@ -418,12 +444,149 @@ async fn an_endless_error_is_not_read_to_the_end() {
     };
 
     assert!(
-        matches!(
-            events.as_slice(),
-            [Err(ProviderError::ProviderUnavailable(_))]
-        ),
+        matches!(events.as_slice(), [Err(ProviderError::InvalidRequest(_))]),
         "{events:?}"
     );
+}
+
+/// The numbers of a notice about another attempt: which one, of how many, after how long.
+fn retrying(event: &Event) -> (u32, u32, u64) {
+    match event {
+        Ok(ProviderEvent::Notice(Notice::Retrying {
+            attempt,
+            max_attempts,
+            delay_ms,
+            ..
+        })) => (*attempt, *max_attempts, *delay_ms),
+        _ => panic!("expected a notice, but got {event:?}"),
+    }
+}
+
+const BUSY: &str = "HTTP/1.1 503 Busy\r\n\r\n{\"error\":{\"message\":\"busy\"}}";
+
+#[tokio::test]
+async fn a_service_that_stays_busy_receives_exactly_five_requests() {
+    let server = Server::start().await;
+    let provider = provider(&server);
+    let mut bodies = Vec::new();
+
+    let start = Instant::now();
+    let events = tokio::select! {
+        events = ask(&provider) => events,
+        never = async {
+            loop {
+                let connection = server.accept().await;
+                bodies.push(connection.body.clone());
+                connection.replay(BUSY).await;
+            }
+        } => match never {},
+    };
+
+    let notices: Vec<_> = events[..4].iter().map(retrying).collect();
+    assert_eq!(notices, [(2, 5, 10), (3, 5, 20), (4, 5, 40), (5, 5, 80)]);
+    assert_eq!(
+        events[4..],
+        [Err(ProviderError::ProviderUnavailable("busy".into()))]
+    );
+    assert!(start.elapsed() >= Duration::from_millis(150));
+    assert_eq!(bodies.len(), 5);
+    assert!(bodies.iter().all(|body| *body == bodies[0]));
+    assert!(!server.has_connection().await);
+}
+
+#[tokio::test]
+async fn a_service_that_recovers_gives_a_normal_reply() {
+    let in_reply = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+                    : processing\n\ndata: {\"error\":{\"code\":502,\"message\":\"busy\"}}\n\n";
+    // The failure can come as a status, or inside a reply that has no content yet.
+    for failure in [BUSY, in_reply] {
+        let server = Server::start().await;
+        let provider = provider(&server);
+
+        let (events, ()) = join(ask(&provider), async {
+            server.accept().await.replay(failure).await;
+            server
+                .accept()
+                .await
+                .replay(recording!("ollama/text"))
+                .await;
+        })
+        .await;
+
+        assert_eq!(retrying(&events[0]), (2, 5, 10));
+        assert_eq!(
+            events[1..],
+            [
+                Ok(ProviderEvent::ReasoningStarted),
+                text("Hello"),
+                text("!"),
+                COMPLETED
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_repeated_after_content_arrived() {
+    let reasoning = "data: {\"choices\":[{\"delta\":{\"reasoning\":\"hmm\"}}]}\n\n";
+    for (content, shown) in [
+        (TEXT, vec![text("hi")]),
+        (reasoning, vec![Ok(ProviderEvent::ReasoningStarted)]),
+        // The user has not seen this one, but the model has already worked.
+        (HALF_CALL, vec![]),
+    ] {
+        let events = ask_for(&format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+             {content}data: {{\"error\":{{\"code\":429,\"message\":\"busy\"}}}}\n\n"
+        ))
+        .await;
+
+        let (last, before) = events.split_last().unwrap();
+        assert_eq!(before, shown);
+        assert!(matches!(last, Err(ProviderError::RateLimited { .. })));
+    }
+}
+
+#[tokio::test]
+async fn the_wait_that_the_server_asks_for_is_respected_up_to_a_minute() {
+    let busy = |seconds: u64| {
+        format!(
+            "HTTP/1.1 429 Busy\r\nRetry-After: {seconds}\r\n\r\n\
+             {{\"error\":{{\"message\":\"busy\"}}}}"
+        )
+    };
+
+    let server = Server::start().await;
+    let provider = provider(&server);
+    let mut stream = provider.stream(request());
+    let (first, ()) = join(stream.next(), async {
+        server.accept().await.replay(&busy(60)).await;
+    })
+    .await;
+    assert_eq!(retrying(&first.unwrap()), (2, 5, 60_000));
+
+    assert_eq!(
+        error_for(&busy(61)).await.to_string(),
+        "rate limit reached, try again in 1 min 1 s: busy"
+    );
+}
+
+#[tokio::test]
+async fn dropping_the_stream_ends_the_wait() {
+    let server = Server::start().await;
+    let provider = provider(&server);
+    let mut stream = provider.stream(request());
+    let (first, ()) = join(stream.next(), async {
+        server.accept().await.replay(BUSY).await;
+    })
+    .await;
+    assert_eq!(retrying(&first.unwrap()), (2, 5, 10));
+
+    // Starts the wait, and gives up before it ends.
+    assert!(stream.next().now_or_never().is_none());
+    drop(stream);
+
+    assert!(!server.has_connection().await);
 }
 
 #[tokio::test]
@@ -478,15 +641,19 @@ async fn a_key_that_the_server_repeats_is_hidden() {
         let mut settings = settings(&server);
         settings.api_key = Some(KEY.into());
         let provider = OpenAiCompatible::new(settings).unwrap();
-        let answer = async { server.accept().await.replay(&response).await };
-        let (events, ()) = join(ask(&provider), answer).await;
+        let events = tokio::select! {
+            events = ask(&provider) => events,
+            never = answer_always(&server, &response) => match never {},
+        };
         output += &format!("{events:?}\n");
     }
     output += &String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
 
     assert!(!output.contains(KEY), "{output}");
-    // Twice in errors and once in the log.
-    assert_eq!(output.matches("[redacted]").count(), 3, "{output}");
+    // In the errors, in the notices and in the log.
+    assert!(output.contains("[redacted]"), "{output}");
+    assert!(output.contains("Retrying"), "{output}");
+    assert!(output.contains("unknown reason"), "{output}");
 }
 
 /// Runs another test of this file with a proxy that does not exist. The variables of this

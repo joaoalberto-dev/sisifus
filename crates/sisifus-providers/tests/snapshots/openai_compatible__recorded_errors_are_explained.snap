@@ -1,6 +1,6 @@
 ---
 source: crates/sisifus-providers/tests/openai_compatible.rs
-expression: "errors.join(\"\\n\\n\")"
+expression: "texts.join(\"\\n\\n\")"
 ---
 the provider did not accept the API key: User not found.
 
@@ -8,9 +8,9 @@ the provider rejected the request: nobody/does-not-exist:free is not a valid mod
 
 the provider rejected the request: This endpoint's maximum context length is 100000 tokens. However, you requested about 162500 tokens (162500 of text input). Please reduce the length of the input, or use the context-compression plugin to compress your prompt automatically.
 
-rate limit reached: google/gemma-4-31b-it:free is temporarily rate-limited upstream. Please retry shortly, or add your own provider key to use your own limits: https://openrouter.ai/workspaces/default/byok
+Trying again in 1 s (attempt 2 of 5): rate limit reached: google/gemma-4-31b-it:free is temporarily rate-limited upstream. Please retry shortly, or add your own provider key to use your own limits: https://openrouter.ai/workspaces/default/byok
 
-rate limit reached, try again in 5 s: z-ai/glm-5.3:free is temporarily rate-limited upstream. Please retry shortly, or add your own provider key to use your own limits: https://openrouter.ai/workspaces/default/byok
+Trying again in 5 s (attempt 2 of 5): rate limit reached: z-ai/glm-5.3:free is temporarily rate-limited upstream. Please retry shortly, or add your own provider key to use your own limits: https://openrouter.ai/workspaces/default/byok
 
 the provider cannot serve this model: model 'does-not-exist' not found
 

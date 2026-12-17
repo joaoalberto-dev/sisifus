@@ -31,6 +31,8 @@ Implementations of the `Provider` trait of `sisifus-core`:
   `Reporter::clean`. It removes the key and control characters.
 - Never log a request. It contains the key and the conversation.
 - Deliver tool calls only when the reply ended well. Half a call must never run.
+- Repeat a request only if the server refused it before any part of the reply arrived. `retry.rs` decides,
+  and `response.rs` says whether something arrived.
 - Never skip what cannot be read. A part of the reply would be missing without anyone knowing.
 
 ## Tests

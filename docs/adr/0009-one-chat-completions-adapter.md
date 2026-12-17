@@ -27,6 +27,11 @@ Completions.
   used to decide the kind, because services change it.
 - **Nothing is repeated or redirected by the HTTP library.** A repeated request can cost money, and
   a redirect can send the conversation to another server.
+- **The adapter repeats a request only when that is safe.** The server must have said that it is
+  overloaded or unavailable, before any part of the reply arrived. After that, the user would see the
+  text twice. Without an answer, the request may have been counted. There are at most 5 attempts, with
+  waits of 1, 2, 4 and 8 seconds, or longer if the server asks for up to a minute. Each wait is
+  announced by a `Notice`.
 - **Nothing runs outside the stream.** Dropping it closes the connection, which is how a turn is
   cancelled. HTTP/2 is not enabled, because there a connection stays open after a request is
   dropped.

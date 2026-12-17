@@ -6,10 +6,14 @@
 mod error;
 mod request;
 mod response;
+mod retry;
 mod settings;
 mod tool_calls;
 
-use std::{sync::Arc, time::SystemTime};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 use futures::{FutureExt, StreamExt, TryStreamExt, future::BoxFuture, stream};
 use reqwest::{
@@ -21,6 +25,7 @@ use sisifus_core::{ModelCapabilities, Provider, ProviderError, ProviderRequest, 
 pub use settings::{OpenAiCompatibleSettings, SettingsError};
 
 use error::{Failure, Reporter};
+use retry::{Problem, with_retries};
 
 /// How much of a body that is not a stream is read. Errors are short, and a server could
 /// send any amount.
@@ -31,6 +36,7 @@ const MAX_BODY: usize = 64 * 1024;
 /// Dropping a stream closes its connection: nothing runs outside the stream.
 pub struct OpenAiCompatible {
     connection: Arc<Connection>,
+    first_retry_delay: Duration,
     model: String,
     capabilities: ModelCapabilities,
 }
@@ -56,6 +62,7 @@ impl OpenAiCompatible {
                 chat: checked.chat,
                 reporter: Arc::new(Reporter::new(settings.api_key, settings.idle_timeout)),
             }),
+            first_retry_delay: settings.first_retry_delay,
             model: settings.model,
             capabilities: settings.capabilities,
         })
@@ -67,14 +74,19 @@ impl Provider for OpenAiCompatible {
         let connection = self.connection.clone();
         let body = request::body(&self.model, &request).to_string();
 
-        stream::once(async move {
-            let response = connection.send(body).await?;
-            Ok::<_, ProviderError>(response::events(
-                response.bytes_stream().boxed(),
-                connection.reporter.clone(),
-            ))
+        with_retries(self.first_retry_delay, move || {
+            let connection = connection.clone();
+            let body = body.clone();
+            stream::once(async move {
+                let response = connection.send(body).await?;
+                Ok::<_, Problem>(response::events(
+                    response.bytes_stream().boxed(),
+                    connection.reporter.clone(),
+                ))
+            })
+            .try_flatten()
+            .boxed()
         })
-        .try_flatten()
         .boxed()
     }
 
@@ -85,7 +97,7 @@ impl Provider for OpenAiCompatible {
 
 impl Connection {
     /// Sends the request and returns the response if it is a stream of events.
-    async fn send(&self, body: String) -> Result<Response, ProviderError> {
+    async fn send(&self, body: String) -> Result<Response, Problem> {
         let response = self
             .client
             .post(self.chat.clone())
@@ -110,13 +122,14 @@ impl Connection {
         let failure = serde_json::from_slice(&body)
             .ok()
             .and_then(|body: serde_json::Value| Failure::from_body(&body));
-        Err(match failure {
+        let error = match failure {
             Some(failure) if status.is_success() => self.reporter.in_reply(&failure),
             None if status.is_success() => ProviderError::InvalidResponse(
                 "the server did not answer with a stream of events".into(),
             ),
             failure => self.reporter.status(status, failure.as_ref(), retry_after),
-        })
+        };
+        Err(Problem::refused(error, retry_after))
     }
 }
 
