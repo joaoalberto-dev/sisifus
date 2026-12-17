@@ -97,6 +97,8 @@ cargo run -p sisifus-cli -- --provider ollama --model qwen3:4b "Hello there"
 
 - **Privacy:** the whole conversation, including what tools return, is sent to the provider. With
   Ollama on your machine, it stays there.
+- **Busy models:** free models are often overloaded. Sisifus tries up to 5 times and says so each time.
+  If that is not enough, choose another model.
 - **Models without tools:** Ollama refuses a request with tools if the model does not support them.
   Set `tools = false` for that model in `config.toml`.
 - **Models that reason:** Sisifus does not send the earlier reasoning back with the result of a tool.

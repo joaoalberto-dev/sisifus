@@ -13,6 +13,7 @@ use sisifus_core::ModelCapabilities;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+const FIRST_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 /// How to reach one model of a service.
 pub struct OpenAiCompatibleSettings {
@@ -26,6 +27,9 @@ pub struct OpenAiCompatibleSettings {
     pub headers: BTreeMap<String, String>,
     /// How long to wait without receiving anything.
     pub idle_timeout: Duration,
+    /// How long to wait before repeating a refused request for the first time. Each further
+    /// wait is twice as long. Tests use milliseconds.
+    pub first_retry_delay: Duration,
     /// What is known about the model.
     pub capabilities: ModelCapabilities,
 }
@@ -64,8 +68,8 @@ pub(super) struct Checked {
 }
 
 impl OpenAiCompatibleSettings {
-    /// Creates settings without a key or headers, with the default inactivity limit and
-    /// nothing known about the model.
+    /// Creates settings without a key or headers, with the default waits and nothing
+    /// known about the model.
     pub fn new(base_url: String, model: String) -> Self {
         Self {
             base_url,
@@ -73,6 +77,7 @@ impl OpenAiCompatibleSettings {
             api_key: None,
             headers: BTreeMap::new(),
             idle_timeout: IDLE_TIMEOUT,
+            first_retry_delay: FIRST_RETRY_DELAY,
             capabilities: ModelCapabilities::default(),
         }
     }
@@ -158,6 +163,7 @@ impl std::fmt::Debug for OpenAiCompatibleSettings {
             .field("api_key", &self.api_key)
             .field("headers", &self.headers.keys())
             .field("idle_timeout", &self.idle_timeout)
+            .field("first_retry_delay", &self.first_retry_delay)
             .field("capabilities", &self.capabilities)
             .finish()
     }
