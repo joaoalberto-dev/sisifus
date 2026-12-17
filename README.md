@@ -60,6 +60,18 @@ Each run creates a file with everything that happened in the session:
 | macOS   | `~/Library/Application Support/sisifus/sessions`         |
 | Windows | `%APPDATA%\sisifus\data\sessions`                        |
 
+## Install
+
+To use Sisifus outside this repository, install both binaries with `make`:
+
+```sh
+make install    # installs sisifus-cli and sisifus-ui; run it again to update
+make uninstall  # removes them, but keeps settings, keys and sessions
+```
+
+They go to Cargo's `bin` directory, usually `~/.cargo/bin`, which rustup adds to the `PATH`. Without
+`make`, run the `cargo install` commands in the [`Makefile`](Makefile).
+
 ## Choose a model
 
 The first run creates `config.toml` and says where it is. Its comments explain every
