@@ -1,6 +1,6 @@
 [package]
 name = "sisifus-cli"
-description = "Headless binary: runs one turn against the fake provider and logs its events"
+description = "Headless binary: runs one turn and logs its events, and saves keys"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,9 +12,11 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+rpassword.workspace = true
+secrecy.workspace = true
+sisifus-config.workspace = true
 sisifus-core.workspace = true
 sisifus-platform.workspace = true
-sisifus-providers.workspace = true
 sisifus-store.workspace = true
 sisifus-tools.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
@@ -24,3 +26,6 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+sisifus-providers.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "net"] }
