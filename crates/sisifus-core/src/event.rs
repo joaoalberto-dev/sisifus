@@ -9,6 +9,12 @@ use crate::{Notice, PermissionDecision, ToolCall, ToolCallId, ToolOutcome, TurnI
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SessionEvent {
+    /// The session started. This is the first record of a session log, written by the
+    /// store when the log is created. The turn loop never emits it.
+    SessionStarted {
+        /// The canonical path of the project root, or `None` when the session has none.
+        project_root: Option<String>,
+    },
     /// The user sent a message. This starts a turn.
     UserMessage {
         /// The turn being started.
@@ -104,6 +110,10 @@ mod tests {
         let call_id = ToolCallId::new("call-1");
         let turn_id = TurnId::FIRST;
         let events = [
+            SessionEvent::SessionStarted {
+                project_root: Some("/home/ana/code/app".into()),
+            },
+            SessionEvent::SessionStarted { project_root: None },
             SessionEvent::UserMessage {
                 turn_id,
                 text: "olá 👋\n".into(),
@@ -155,6 +165,16 @@ mod tests {
         assert_eq!(
             serde_json::to_value(event).unwrap(),
             serde_json::json!({"type": "turn_finished", "turn_id": 2, "outcome": "completed"})
+        );
+    }
+
+    #[test]
+    fn a_session_without_a_root_records_null() {
+        let event = SessionEvent::SessionStarted { project_root: None };
+
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            serde_json::json!({"type": "session_started", "project_root": null})
         );
     }
 

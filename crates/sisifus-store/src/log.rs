@@ -35,13 +35,23 @@ pub struct SessionLog {
 }
 
 impl SessionLog {
-    /// Creates an empty log with a new identifier in `directory`, which is created if
-    /// necessary.
+    /// Creates a log with a new identifier in `directory`, which is created if necessary.
+    /// Its first record is [`SessionEvent::SessionStarted`], with `project_root`, so that
+    /// every log says which project it was about.
     ///
     /// # Errors
     ///
-    /// Fails if the directory or the file cannot be created.
-    pub fn create(directory: &Path) -> Result<Self, StoreError> {
+    /// Fails if the directory or the file cannot be created, or the first record cannot be
+    /// written.
+    pub fn create(directory: &Path, project_root: Option<&str>) -> Result<Self, StoreError> {
+        let mut log = Self::create_empty(directory)?;
+        log.append(&SessionEvent::SessionStarted {
+            project_root: project_root.map(str::to_owned),
+        })?;
+        Ok(log)
+    }
+
+    fn create_empty(directory: &Path) -> Result<Self, StoreError> {
         fs::create_dir_all(directory).map_err(|source| StoreError::Io {
             path: directory.into(),
             source,

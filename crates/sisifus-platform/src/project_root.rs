@@ -105,32 +105,21 @@ fn absolute_message(requested: &str, inside: Option<&str>) -> String {
 }
 
 /// Why a directory must not be a project root: tools would see far more than a project.
+/// The message gives only the reason; the interface says how to choose another root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum RefusedRoot {
     /// The root of a file system, such as `/` or `C:\`.
-    #[error(
-        "the project root is the root of a file system, which would give tools every file. \
-         Choose the directory of one project"
-    )]
+    #[error("the project root is the root of a file system, which would give tools every file")]
     FileSystemRoot,
     /// The home directory of the user.
-    #[error(
-        "the project root is your home directory, which would give tools all your files. \
-         Choose the directory of one project"
-    )]
+    #[error("the project root is your home directory, which would give tools all your files")]
     Home,
     /// A directory that contains the configuration or data of Sisifus.
-    #[error(
-        "the project root contains the settings, keys or session logs of Sisifus. \
-         Choose the directory of one project"
-    )]
+    #[error("the project root contains the settings, keys or session logs of Sisifus")]
     ContainsAppDirectory,
     /// A directory inside the configuration or data of Sisifus.
-    #[error(
-        "the project root is inside the settings or session logs of Sisifus. \
-         Choose the directory of one project"
-    )]
+    #[error("the project root is inside the settings or session logs of Sisifus")]
     InsideAppDirectory,
 }
 

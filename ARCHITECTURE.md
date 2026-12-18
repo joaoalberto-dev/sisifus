@@ -119,8 +119,18 @@ transcript is a virtualized list: only the visible rows, and a margin around the
 
 Each session is a file in `sessions/` inside the application's data directory, with one JSON
 object per line and a schema version in each
-([ADR 0004](docs/adr/0004-session-event-log.md)). Both binaries create a new session every time
-they start. Nothing reopens an old one yet.
+([ADR 0004](docs/adr/0004-session-event-log.md)). The first record, `session_started`, names the
+project root as a canonical path, or `null` when the session has none
+([ADR 0013](docs/adr/0013-project-root.md)). Both binaries create a new session every time they
+start. Nothing reopens an old one yet.
+
+## Project root
+
+Each session works on one directory, the project root: `sisifus-cli --root DIR` or the first
+argument of `sisifus-ui`, or else the current directory. `sisifus-platform` refuses the root of a
+file system, the home directory, and any directory that contains or is inside the directories of
+Sisifus. The CLI then stops before it creates a session log; the window opens anyway, without a
+project, and says why. No tool reads files yet.
 
 ## Tool security
 

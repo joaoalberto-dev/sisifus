@@ -33,6 +33,9 @@ impl Transcript {
     /// Applies an event. Returns the index of the row it added or changed, if any.
     pub(crate) fn apply(&mut self, event: SessionEvent) -> Option<usize> {
         match event {
+            // Written by the store before any turn; the window shows the root when it
+            // connects instead.
+            SessionEvent::SessionStarted { .. } => None,
             SessionEvent::UserMessage { text, .. } => Some(self.push(Item::User(text))),
             SessionEvent::Notice { notice, .. } => {
                 Some(self.push(Item::Notice(notice.to_string())))
@@ -86,6 +89,10 @@ impl Transcript {
     }
 
     /// Adds a problem that is not part of the session. Returns its index.
+    pub(crate) fn push_notice(&mut self, message: String) -> usize {
+        self.push(Item::Notice(message))
+    }
+
     pub(crate) fn push_error(&mut self, message: String) -> usize {
         self.push(Item::Error(message))
     }

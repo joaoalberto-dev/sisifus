@@ -92,9 +92,15 @@ impl ChatView {
 
         for message in batch {
             let changed = match message {
-                EngineMessage::Connected { provider_id, model } => {
+                EngineMessage::Connected {
+                    provider_id,
+                    model,
+                    project,
+                } => {
                     self.state = State::Ready { provider_id, model };
-                    None
+                    project
+                        .err()
+                        .map(|reason| self.transcript.push_notice(no_project_notice(&reason)))
                 }
                 EngineMessage::Event(event) => {
                     self.thinking = matches!(event, SessionEvent::ReasoningStarted { .. });
@@ -192,6 +198,14 @@ impl ChatView {
     }
 }
 
+/// What the window says when the session has no project root.
+fn no_project_notice(reason: &str) -> String {
+    format!(
+        "No project: {reason}. File tools are off. Start Sisifus with a folder: \
+         sisifus-ui ~/code/app"
+    )
+}
+
 fn describe(name: &str, outcome: Option<&ToolOutcome>) -> String {
     match outcome {
         None => format!("{name}: running"),
@@ -268,9 +282,14 @@ mod tests {
 
     impl FakeEngine {
         fn connect(&self) {
+            self.connect_with(Ok("/home/ana/code/app".into()));
+        }
+
+        fn connect_with(&self, project: Result<String, String>) {
             let message = EngineMessage::Connected {
                 provider_id: "openrouter".into(),
                 model: "vendor/model".into(),
+                project,
             };
             self.messages.send(message).unwrap();
         }
@@ -410,6 +429,28 @@ mod tests {
         let (_, mut engine, cx) = open(cx);
         cx.simulate_keystrokes("enter");
         assert!(engine.turns.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn a_session_without_a_project_says_why_and_how_to_open_one(cx: &mut TestAppContext) {
+        let (chat, engine, cx) = open_starting(cx);
+        engine.connect_with(Err("the project root is your home directory".into()));
+        settle(cx);
+
+        chat.read_with(cx, |chat, _| {
+            let [Item::Notice(notice)] = chat.transcript.items() else {
+                panic!("{:?}", chat.transcript.items());
+            };
+            assert!(notice.starts_with("No project: the project root is your home directory."));
+            assert!(notice.contains("sisifus-ui ~/code/app"));
+            assert!(matches!(chat.state, State::Ready { .. }));
+        });
+    }
+
+    #[gpui::test]
+    fn a_session_with_a_project_shows_no_notice(cx: &mut TestAppContext) {
+        let (chat, _engine, cx) = open(cx);
+        chat.read_with(cx, |chat, _| assert!(chat.transcript.items().is_empty()));
     }
 
     #[gpui::test]

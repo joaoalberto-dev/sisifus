@@ -7,7 +7,7 @@ mod arguments;
 use std::{
     ffi::OsString,
     io::{self, BufRead, IsTerminal},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -15,7 +15,7 @@ use anyhow::Context;
 use secrecy::SecretString;
 use sisifus_config::{Directories, Selection};
 use sisifus_core::{EventSink, Provider, Session, SessionEvent, SinkError, TurnOutcome};
-use sisifus_platform::AppDirs;
+use sisifus_platform::{AppDirs, ProjectRoot, check_root, home_dir};
 use sisifus_store::SessionLog;
 use sisifus_tools::ToolEnvironment;
 use tokio_util::sync::CancellationToken;
@@ -44,9 +44,18 @@ async fn main() -> anyhow::Result<()> {
     };
 
     match command {
-        Command::Turn { selection, message } => {
+        Command::Turn {
+            selection,
+            root,
+            message,
+        } => {
+            let directory = match root {
+                Some(directory) => PathBuf::from(directory),
+                None => std::env::current_dir().context("could not read the current directory")?,
+            };
             let cancel = cancel_on_interrupt();
-            let (outcome, log) = run_turn(&directories, &selection, message, &cancel).await?;
+            let (outcome, log) =
+                run_turn(&directories, &selection, &directory, message, &cancel).await?;
             tracing::info!(path = %log.path().display(), "session saved");
             anyhow::ensure!(outcome != TurnOutcome::Failed, "the turn failed");
         }
@@ -101,14 +110,31 @@ fn read_line(mut input: impl BufRead) -> anyhow::Result<SecretString> {
     Ok(line.into())
 }
 
-/// Connects to the selected provider and runs one turn. A mistake in the configuration
-/// leaves no session log, because nothing happened yet.
+/// Opens the project root and checks that it is not a directory that holds far more than a
+/// project, such as the home directory.
+fn open_project(directory: &Path, directories: &Directories) -> anyhow::Result<ProjectRoot> {
+    let root = ProjectRoot::new(directory).context("could not open the project root")?;
+    let app_dirs = [directories.config.as_path(), directories.data.as_path()];
+    check_root(&root, home_dir().as_deref(), &app_dirs).map_err(|reason| {
+        anyhow::anyhow!(
+            "{reason}. Run sisifus-cli inside a project, or choose one with --root, for \
+             example: sisifus-cli --root ~/code/app \"…\""
+        )
+    })?;
+    Ok(root)
+}
+
+/// Opens the project, connects to the selected provider and runs one turn. A refused root
+/// or a mistake in the configuration leaves no session log, because nothing happened yet.
 async fn run_turn(
     directories: &Directories,
     selection: &Selection,
+    directory: &Path,
     message: String,
     cancel: &CancellationToken,
 ) -> anyhow::Result<(TurnOutcome, SessionLog)> {
+    let root = open_project(directory, directories)?;
+    tracing::info!(root = root.as_str(), "project root");
     let connection = sisifus_config::load(directories)?.connect(selection)?;
     tracing::info!(
         provider = connection.provider_id,
@@ -116,16 +142,25 @@ async fn run_turn(
         "provider selected"
     );
     let sessions = directories.data.join("sessions");
-    run(&sessions, connection.provider, message, cancel).await
+    run(
+        &sessions,
+        Some(root.as_str()),
+        connection.provider,
+        message,
+        cancel,
+    )
+    .await
 }
 
 async fn run(
     sessions: &Path,
+    project_root: Option<&str>,
     provider: Arc<dyn Provider>,
     message: String,
     cancel: &CancellationToken,
 ) -> anyhow::Result<(TurnOutcome, SessionLog)> {
-    let log = SessionLog::create(sessions).context("could not create the session log")?;
+    let log =
+        SessionLog::create(sessions, project_root).context("could not create the session log")?;
     let toolbox = sisifus_tools::toolbox(ToolEnvironment::default())?;
     let mut session = Session::new(log.id().clone(), provider, toolbox.tools, toolbox.policy);
 
@@ -165,6 +200,7 @@ mod tests {
 
         let (outcome, log) = run(
             directory.path(),
+            None,
             Arc::new(FakeProvider::demo()),
             "Hello!".into(),
             &CancellationToken::new(),
@@ -183,6 +219,50 @@ mod tests {
         }
     }
 
+    /// A project directory next to the directories of the application.
+    fn project(scratch: &TempDir) -> PathBuf {
+        let project = scratch.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        project
+    }
+
+    #[tokio::test]
+    async fn a_refused_root_leaves_no_session() {
+        let scratch = TempDir::new().unwrap();
+        let directories = directories(&scratch);
+
+        // The scratch directory holds the configuration and data directories.
+        let error = run_turn(
+            &directories,
+            &Selection::default(),
+            scratch.path(),
+            "hi".into(),
+            &CancellationToken::new(),
+        )
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+
+        assert!(error.contains("settings, keys or session logs"), "{error}");
+        assert!(error.contains("--root"), "{error}");
+        assert!(!directories.config.exists());
+        assert!(!directories.data.exists());
+
+        let error = run_turn(
+            &directories,
+            &Selection::default(),
+            &scratch.path().join("missing"),
+            "hi".into(),
+            &CancellationToken::new(),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(format!("{error:#}").contains("does not exist"), "{error:#}");
+        assert!(!directories.data.exists());
+    }
+
     #[tokio::test]
     async fn a_mistake_in_the_configuration_leaves_no_session() {
         let scratch = TempDir::new().unwrap();
@@ -192,6 +272,7 @@ mod tests {
         let error = run_turn(
             &directories,
             &Selection::default(),
+            &project(&scratch),
             "hi".into(),
             &CancellationToken::new(),
         )
@@ -251,7 +332,8 @@ mod tests {
         };
         let cancel = CancellationToken::new();
         let selection = Selection::default();
-        let turn = run_turn(&directories, &selection, "hi".into(), &cancel);
+        let project = project(&scratch);
+        let turn = run_turn(&directories, &selection, &project, "hi".into(), &cancel);
         let (request, result) = tokio::join!(answer, turn);
         let (outcome, log) = result.unwrap();
 
@@ -260,12 +342,21 @@ mod tests {
             "{request}"
         );
         assert_eq!(outcome, TurnOutcome::Completed);
+        let log_path = log.path().to_path_buf();
         let log = fs::read_to_string(log.path()).unwrap();
         assert!(
             log.contains("\"assistant_message\",\"turn_id\":1,\"text\":\"Hello!\""),
             "{log}"
         );
         assert!(!log.contains("the-key"));
+        let root = ProjectRoot::new(&project).unwrap();
+        let events = sisifus_store::read_events(&log_path).unwrap();
+        assert_eq!(
+            events.first(),
+            Some(&SessionEvent::SessionStarted {
+                project_root: Some(root.as_str().into()),
+            })
+        );
     }
 
     #[test]
