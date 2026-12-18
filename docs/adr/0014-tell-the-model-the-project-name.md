@@ -3,6 +3,8 @@
 - Status: Proposed
 - Date: 2026-12-18
 
+Implemented by [plan 0003](../plans/0003-instructions.md).
+
 Changes two points of [ADR 0013](0013-project-root.md). The model now sees the last name of the root,
 never the rest of its path, where 0013 says "the model never sees the root". And a path may start with
 that name, which 0013 would refuse as a missing directory. Everything else in 0013 stands.
@@ -48,8 +50,10 @@ tool output is data written by others, not instructions ([ADR 0005](0005-tool-pe
 name is quoted, so that a strange directory name stays visibly a name. Without an accepted root, the
 text says that the session has no file tools and how the user can start one with a folder.
 
-**The text also gives the operating system and the date** when the session started. Every harness
-above sends both. They cost a few tokens and prevent common mistakes: commands for another system,
+**The text also gives the operating system and the date**, in UTC, when the session started. Every
+harness above sends both. The date is in UTC because a local date needs the time zone database of each
+system, which would be a dependency; the text says "UTC" so that the model does not take it for the
+local date. They cost a few tokens and prevent common mistakes: commands for another system,
 and a model that believes it lives in the year its training ended. The operating system comes from
 `sisifus-platform` ([ADR 0007](0007-cross-platform-strategy.md)). The text gives no username, no
 absolute path and no folder structure: the model can call `list_directory`.
@@ -95,11 +99,13 @@ written by the model stay refused, as 0013 decided.
 ## Consequences
 
 - The model knows the name of the project and how to name its root before its first call.
-- The date in the text is when the session started. A session left open over midnight keeps the old
-  date.
+- The date in the text is when the session started, in UTC. A session left open past midnight UTC
+  keeps the old date, and near midnight the date may differ from the user's.
 - A path that starts with the name of the project is resolved in two ways depending on whether a
   directory of that name exists at the root. Creating one changes what such paths mean; tests must
-  cover both cases, on the three systems, since the comparison follows the case rules of each.
+  cover both cases, on the three systems. The name is compared exactly on every system, so that the
+  rule is the same everywhere; only the check for an existing entry follows the case rules of the
+  file system.
 - Every request is a little longer, by a few dozen tokens.
 - The instructions become part of what a provider adapter must send. A future adapter for a service
   without a system role must decide where they go.
