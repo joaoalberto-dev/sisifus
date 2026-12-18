@@ -1,3 +1,8 @@
+
+<p align="center">
+  <img width="280" height="280" alt="An AI harness" src="https://github.com/user-attachments/assets/681c6118-0c39-44b1-b9d4-e034f061083c" />
+</p>
+
 # Sisifus
 
 An AI harness in Rust: a loop that talks to a language model and runs the tools it requests, with
