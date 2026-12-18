@@ -100,7 +100,12 @@ pub enum PathError {
 fn absolute_message(requested: &str, inside: Option<&str>) -> String {
     match inside {
         Some(relative) => format!("use a path relative to the project root: {relative:?}"),
-        None => format!("{requested:?} is outside the project. Tools can only read inside it."),
+        // The hint matters most for `/`: models often mean the root of the project by it.
+        None => format!(
+            "{requested:?} is outside the project. Tools can only read inside it, with paths \
+             relative to the project root, where \".\" is the root and \"src/main.rs\" a file \
+             in it."
+        ),
     }
 }
 
@@ -532,6 +537,20 @@ mod tests {
                 "{requested:?}: {error:?}"
             );
             assert!(error.to_string().contains("is outside the project"));
+        }
+    }
+
+    #[test]
+    fn an_absolute_path_outside_says_how_to_name_the_root() {
+        // Models often write `/` for the root of the project. An error that only says it is
+        // outside makes them conclude that they cannot read the project at all.
+        let fixture = Fixture::new();
+        for requested in ["/", r"\", "/src"] {
+            let message = fixture.error(requested).to_string();
+            assert!(
+                message.contains(r#"relative to the project root, where "." is the root"#),
+                "{requested:?}: {message}"
+            );
         }
     }
 
