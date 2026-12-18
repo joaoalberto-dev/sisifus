@@ -91,6 +91,11 @@ impl Fixture {
         self.write(path, text.as_bytes())
     }
 
+    /// Makes a directory inside the project.
+    pub(crate) fn create_dir(&self, path: &str) -> io::Result<()> {
+        fs::create_dir_all(self.project().join(path))
+    }
+
     /// The environment of a session on this project, without the user's global ignore file.
     pub(crate) fn environment(&self, limits: Limits) -> io::Result<ToolEnvironment> {
         let root = ProjectRoot::new(&self.project()).map_err(io::Error::other)?;
