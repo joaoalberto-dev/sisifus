@@ -373,6 +373,11 @@ fn escapes_are_refused() {
         "credentials.json",
         "local/secret.txt",
         "LOCAL/secret.txt",
+        // The name of the project stands for the root, and nothing more.
+        "project/../outside/secret.txt",
+        "project/link-outside/secret.txt",
+        "project/.env",
+        "project/local/secret.txt",
     ] {
         for (name, arguments) in with_strings(&registry, escape) {
             let result = run(&registry, &name, arguments.clone());
@@ -380,6 +385,41 @@ fn escapes_are_refused() {
             assert_no_canary(&name, &arguments, &result);
         }
     }
+}
+
+/// A model that was told the name of the project may start paths with it (ADR 0014). The
+/// fixture's root is named `project`.
+#[test]
+fn the_name_of_the_project_stands_for_the_root() {
+    let (_fixture, registry) = registry();
+    let mut checked = 0;
+    for (name, example) in examples(&registry) {
+        let entry = registry.entries().find(|(n, _)| *n == name).unwrap().1;
+        if entry.access != Access::ReadProject {
+            continue;
+        }
+        let path = example["path"].as_str().unwrap_or_default();
+        let named = if path.is_empty() {
+            "project".to_owned()
+        } else {
+            format!("project/{path}")
+        };
+        let mut with_name = example.clone();
+        with_name["path"] = json!(named);
+
+        let expected = run(&registry, &name, example.clone());
+        assert!(
+            expected.is_ok(),
+            "`{name}` failed on {example}: {expected:?}"
+        );
+        assert_eq!(
+            run(&registry, &name, with_name.clone()),
+            expected,
+            "`{name}` with {with_name}"
+        );
+        checked += 1;
+    }
+    assert!(checked > 0);
 }
 
 #[test]

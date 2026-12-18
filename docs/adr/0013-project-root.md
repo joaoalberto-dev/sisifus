@@ -38,6 +38,10 @@ Paths are shown to the model only relative to the root, with `/`, and an error n
 absolute path the model did not write. A network path is refused from its text, never looked up,
 because on Windows looking it up may send the user's credentials to the server.
 
+Correction, from [ADR 0014](0014-tell-the-model-the-project-name.md): a path may also start with the
+last name of the root, such as `sisifus/README.md`, when the root holds no entry with that name. The
+name is removed before the checks above, which apply to the rest unchanged.
+
 **`ProjectFiles` in `sisifus-tools`** is the only way tools reach the disk, and it applies everything
 every read tool needs: the root, the sensitive files, ignored files, limits and cancellation.
 [ADR 0012](0012-tool-contract.md) explains how tools are kept from going around it.
