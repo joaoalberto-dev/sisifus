@@ -19,5 +19,43 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
       "type": "object"
     },
     "name": "echo"
+  },
+  {
+    "description": "Reads a text file of the project. Returns numbered lines. For a long file, read it in parts with `offset` and `limit`.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "default": null,
+          "description": "How many lines to return, from 1 to 2000. Default 2000.",
+          "format": "uint32",
+          "maximum": 2000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "offset": {
+          "default": null,
+          "description": "The first line to return, counted from 1. Default 1.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "The file, relative to the project root, such as `src/main.rs`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "name": "read_file"
   }
 ]

@@ -7,7 +7,7 @@ use crate::contract::Access;
 
 /// The access levels granted by default. Writing and running processes are not, so a tool
 /// that needs them is denied until a level for them is granted here on purpose.
-const GRANTED: &[Access] = &[Access::Pure];
+const GRANTED: &[Access] = &[Access::Pure, Access::ReadProject];
 
 /// Refuses every tool call. This is the policy to use when nothing else was configured.
 #[derive(Clone, Copy, Debug, Default)]
@@ -112,9 +112,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn grants_only_pure_by_default() {
+    fn grants_pure_and_reading_the_project_by_default() {
         let policy = AccessPolicy::new([]);
         assert!(policy.grants(Access::Pure));
-        assert!(!policy.grants(Access::ReadProject));
+        assert!(policy.grants(Access::ReadProject));
     }
 }

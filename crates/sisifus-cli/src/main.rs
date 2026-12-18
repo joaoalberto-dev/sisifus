@@ -142,9 +142,12 @@ async fn run_turn(
         "provider selected"
     );
     let sessions = directories.data.join("sessions");
+    let protected = vec![directories.config.clone(), directories.data.clone()];
+    let environment = ToolEnvironment::new(Some(root.clone()), protected);
     run(
         &sessions,
         Some(root.as_str()),
+        environment,
         connection.provider,
         message,
         cancel,
@@ -155,13 +158,14 @@ async fn run_turn(
 async fn run(
     sessions: &Path,
     project_root: Option<&str>,
+    environment: ToolEnvironment,
     provider: Arc<dyn Provider>,
     message: String,
     cancel: &CancellationToken,
 ) -> anyhow::Result<(TurnOutcome, SessionLog)> {
     let log =
         SessionLog::create(sessions, project_root).context("could not create the session log")?;
-    let toolbox = sisifus_tools::toolbox(ToolEnvironment::default())?;
+    let toolbox = sisifus_tools::toolbox(environment)?;
     let mut session = Session::new(log.id().clone(), provider, toolbox.tools, toolbox.policy);
 
     let mut sink = LoggingSink(log);
@@ -201,6 +205,7 @@ mod tests {
         let (outcome, log) = run(
             directory.path(),
             None,
+            ToolEnvironment::default(),
             Arc::new(FakeProvider::demo()),
             "Hello!".into(),
             &CancellationToken::new(),
@@ -357,6 +362,24 @@ mod tests {
                 project_root: Some(root.as_str().into()),
             })
         );
+    }
+
+    /// The CLI shows events with `Debug`. A file read by a tool must not be able to send
+    /// escape sequences to the terminal, such as one that rewrites the screen.
+    #[test]
+    fn tool_output_reaches_the_terminal_escaped() {
+        let event = SessionEvent::ToolResult {
+            turn_id: sisifus_core::TurnId::FIRST,
+            call_id: sisifus_core::ToolCallId::new("1"),
+            outcome: sisifus_core::ToolOutcome::Success {
+                output: "\u{1b}[2J\u{1b}]0;title\u{7}\r\u{9b}31m".into(),
+            },
+        };
+        let shown = format!("{event:?}");
+        for control in ['\u{1b}', '\u{7}', '\r', '\u{9b}'] {
+            assert!(!shown.contains(control), "{shown}");
+        }
+        assert!(shown.contains(r"\u{1b}[2J"), "{shown}");
     }
 
     #[test]

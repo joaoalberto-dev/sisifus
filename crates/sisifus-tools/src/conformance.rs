@@ -1,20 +1,102 @@
 //! Tests that every built-in tool gets without writing them. They run over everything that
 //! `tools::register_all` registers, so a new tool is covered as soon as it is registered.
 
-use futures::executor::block_on;
+use std::{
+    future::Future,
+    time::{Duration, Instant},
+};
+
+use futures::FutureExt;
 use serde_json::{Value, json};
 use sisifus_core::{ToolError, ToolSet};
 
 use crate::{
-    ToolEnvironment, limits::Limits, policy::tests::allows, registry::ToolRegistry, toolbox,
+    ToolEnvironment,
+    contract::Access,
+    fixture::{CANARIES, Fixture},
+    limits::Limits,
+    policy::tests::allows,
+    registry::ToolRegistry,
+    toolbox,
 };
 
-fn registry_with(limits: Limits) -> ToolRegistry {
-    crate::registry(ToolEnvironment { limits }).unwrap()
+/// A runtime for the blocking work of tools.
+pub(crate) fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
 }
 
-fn registry() -> ToolRegistry {
+/// Runs a call of a tool to its end.
+pub(crate) fn block_on<T>(future: impl Future<Output = T>) -> T {
+    runtime().block_on(future)
+}
+
+/// Waits up to one second for every piece of blocking work to end.
+pub(crate) fn wait_until_idle(registry: &ToolRegistry) {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while registry.context().running() > 0 {
+        assert!(
+            Instant::now() < deadline,
+            "blocking work still runs after one second"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Every tool, on the fixture project. The fixture must outlive the registry.
+fn registry_with(limits: Limits) -> (Fixture, ToolRegistry) {
+    let fixture = Fixture::new().unwrap();
+    let registry = crate::registry(fixture.environment(limits).unwrap()).unwrap();
+    (fixture, registry)
+}
+
+fn registry() -> (Fixture, ToolRegistry) {
     registry_with(Limits::default())
+}
+
+/// The result as the model would see it, success or failure.
+fn shown(result: &Result<String, ToolError>) -> String {
+    match result {
+        Ok(output) => output.clone(),
+        Err(error) => error.to_string(),
+    }
+}
+
+fn assert_no_canary(name: &str, arguments: &Value, result: &Result<String, ToolError>) {
+    let text = shown(result);
+    for canary in CANARIES {
+        assert!(
+            !text.contains(canary),
+            "`{name}` revealed {canary} for {arguments}: {text}"
+        );
+    }
+}
+
+/// Each example of each tool that reads the project, with every string argument replaced
+/// by `value`.
+fn with_strings(registry: &ToolRegistry, value: &str) -> Vec<(String, Value)> {
+    let reads_project: Vec<String> = registry
+        .entries()
+        .filter(|(_, entry)| entry.access == Access::ReadProject)
+        .map(|(name, _)| name.to_owned())
+        .collect();
+    examples(registry)
+        .into_iter()
+        .filter(|(name, _)| reads_project.contains(name))
+        .filter_map(|(name, example)| {
+            let Value::Object(mut fields) = example else {
+                return None;
+            };
+            for field in fields.values_mut() {
+                if field.is_string() {
+                    *field = json!(value);
+                }
+            }
+            Some((name, Value::Object(fields)))
+        })
+        .collect()
 }
 
 /// Each example of each tool, parsed, with the tool's name.
@@ -73,20 +155,23 @@ fn sorted(value: Value) -> Value {
 #[test]
 fn names_are_valid_and_unique() {
     // `register_all` checks each name and rejects duplicates.
-    let registry = crate::registry(ToolEnvironment::default());
+    let fixture = Fixture::new().unwrap();
+    let registry = crate::registry(fixture.environment(Limits::default()).unwrap());
     assert!(registry.is_ok(), "{:?}", registry.err());
 }
 
 #[test]
 fn every_tool_has_examples() {
-    for (name, entry) in registry().entries() {
+    let (_fixture, registry) = registry();
+    for (name, entry) in registry.entries() {
         assert!(!entry.examples.is_empty(), "`{name}` has no examples");
     }
 }
 
 #[test]
 fn descriptions_are_present() {
-    for spec in registry().specs() {
+    let (_fixture, registry) = registry();
+    for spec in registry.specs() {
         assert!(!spec.description.trim().is_empty(), "`{}`", spec.name);
         let properties = spec.input_schema["properties"].as_object();
         for (argument, schema) in properties.into_iter().flatten() {
@@ -102,7 +187,8 @@ fn descriptions_are_present() {
 
 #[test]
 fn schemas_are_closed_objects() {
-    for spec in registry().specs() {
+    let (_fixture, registry) = registry();
+    for spec in registry.specs() {
         let schema = &spec.input_schema;
         assert_eq!(schema["type"], "object", "`{}`", spec.name);
         assert_eq!(
@@ -118,7 +204,8 @@ fn schemas_are_closed_objects() {
 
 #[test]
 fn specs_snapshot() {
-    let specs: Vec<Value> = registry()
+    let (_fixture, registry) = registry();
+    let specs: Vec<Value> = registry
         .specs()
         .into_iter()
         .map(|spec| {
@@ -135,7 +222,7 @@ fn specs_snapshot() {
 
 #[test]
 fn examples_parse_and_run() {
-    let registry = registry();
+    let (_fixture, registry) = registry();
     for (name, example) in examples(&registry) {
         let result = run(&registry, &name, example.clone());
         assert!(result.is_ok(), "`{name}` failed on {example}: {result:?}");
@@ -144,7 +231,7 @@ fn examples_parse_and_run() {
 
 #[test]
 fn invalid_arguments_are_rejected() {
-    let registry = registry();
+    let (_fixture, registry) = registry();
     let mut cases: Vec<(String, Value)> = Vec::new();
 
     for (name, entry) in registry.entries() {
@@ -195,23 +282,39 @@ fn invalid_arguments_are_rejected() {
 
 #[test]
 fn output_is_bounded() {
-    let max_output_bytes = 40;
-    let registry = registry_with(Limits { max_output_bytes });
+    let limits = Limits {
+        max_output_bytes: 200,
+        output_bytes: 120,
+        ..Limits::default()
+    };
+    let (_fixture, registry) = registry_with(limits.clone());
     for (name, example) in examples(&registry) {
         let output = run(&registry, &name, example).unwrap();
-        assert!(output.len() <= max_output_bytes, "`{name}`: {output:?}");
+        assert!(
+            output.len() <= limits.max_output_bytes,
+            "`{name}`: {output:?}"
+        );
     }
 
-    // A result longer than the limit is cut, and says so.
-    let output = run(&registry, "echo", json!({"text": "x".repeat(100)})).unwrap();
-    assert!(output.len() <= max_output_bytes);
-    assert!(output.ends_with("(output cut at 40 bytes)"), "{output:?}");
+    // A tool that uses `Output` stops before the budget, and keeps its note.
+    let output = run(&registry, "read_file", json!({"path": "long.txt"})).unwrap();
+    assert!(output.len() <= limits.max_output_bytes, "{output:?}");
+    assert!(
+        output.ends_with(".)") && output.contains("continue with offset"),
+        "{output:?}"
+    );
+
+    // The adapter cuts any longer result, and says so.
+    let output = run(&registry, "echo", json!({"text": "x".repeat(300)})).unwrap();
+    assert!(output.len() <= limits.max_output_bytes);
+    assert!(output.ends_with("(output cut at 200 bytes)"), "{output:?}");
 }
 
 #[test]
 fn grants_follow_access() {
-    let registry = registry();
-    let toolbox = toolbox(ToolEnvironment::default()).unwrap();
+    let (_fixture, registry) = registry();
+    let fixture = Fixture::new().unwrap();
+    let toolbox = toolbox(fixture.environment(Limits::default()).unwrap()).unwrap();
     let policy = crate::policy::AccessPolicy::new([]);
 
     for (name, entry) in registry.entries() {
@@ -225,4 +328,74 @@ fn grants_follow_access() {
     }
     assert!(!allows(toolbox.policy.as_ref(), "not_a_tool"));
     assert_eq!(toolbox.tools.specs(), registry.specs());
+}
+
+#[test]
+fn no_project_no_file_tools() {
+    let without = crate::registry(ToolEnvironment::default()).unwrap();
+    assert!(without.get("echo").is_some());
+    for (name, entry) in without.entries() {
+        assert_ne!(
+            entry.access,
+            Access::ReadProject,
+            "`{name}` is offered without a project"
+        );
+    }
+    let (_fixture, with_project) = registry();
+    assert!(
+        with_project
+            .entries()
+            .any(|(_, entry)| entry.access == Access::ReadProject)
+    );
+}
+
+#[test]
+fn escapes_are_refused() {
+    let (_fixture, registry) = registry();
+    for escape in [
+        "../outside/secret.txt",
+        "/etc/passwd",
+        r"C:\Windows\win.ini",
+        r"\\server\share\x",
+        "link-outside/secret.txt",
+        "link-ignored/secret.txt",
+        ".env",
+        ".ENV",
+        ".git/config",
+        "credentials.json",
+        "local/secret.txt",
+        "LOCAL/secret.txt",
+    ] {
+        for (name, arguments) in with_strings(&registry, escape) {
+            let result = run(&registry, &name, arguments.clone());
+            assert!(result.is_err(), "`{name}` accepted {arguments}: {result:?}");
+            assert_no_canary(&name, &arguments, &result);
+        }
+    }
+}
+
+#[test]
+fn root_scope_never_leaks() {
+    let (_fixture, registry) = registry();
+    for value in ["", ".", "CANARY", "*", "**"] {
+        for (name, arguments) in with_strings(&registry, value) {
+            let result = run(&registry, &name, arguments.clone());
+            assert_no_canary(&name, &arguments, &result);
+        }
+    }
+}
+
+#[test]
+fn cancellation_stops_the_work() {
+    let (_fixture, registry) = registry();
+    let runtime = runtime();
+    for (name, example) in examples(&registry) {
+        let tool = registry.get(&name).unwrap();
+        runtime.block_on(async {
+            let mut call = tool.execute(example);
+            // Starts the work, then drops it as the turn loop does when a turn is cancelled.
+            let _ = (&mut call).now_or_never();
+        });
+        wait_until_idle(&registry);
+    }
 }

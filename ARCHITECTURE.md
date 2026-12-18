@@ -33,8 +33,7 @@ configured.
                 core                        types, events, turn loop
 ```
 
-`cargo xtask check-arch` enforces these directions. Today `tools` and `store` do not use
-`platform` yet.
+`cargo xtask check-arch` enforces these directions. Today `store` does not use `platform` yet.
 
 | Concern                              | Where it lives                                |
 | ------------------------------------ | --------------------------------------------- |
@@ -130,17 +129,20 @@ Each session works on one directory, the project root: `sisifus-cli --root DIR` 
 argument of `sisifus-ui`, or else the current directory. `sisifus-platform` refuses the root of a
 file system, the home directory, and any directory that contains or is inside the directories of
 Sisifus. The CLI then stops before it creates a session log; the window opens anyway, without a
-project, and says why. No tool reads files yet.
+project, and says why.
 
 ## Tool security
 
 Every call goes through a `PermissionPolicy`, and the default policy denies everything
 ([ADR 0005](docs/adr/0005-tool-permissions.md)). Both binaries get their tools and their policy
 from one call, `sisifus_tools::toolbox`, and name no tool. Each tool declares an access level, and
-the policy allows a call only if that level is granted: today only `Pure`, the level of tools that
-compute from their arguments, such as `echo` ([ADR 0012](docs/adr/0012-tool-contract.md)). A clippy
-configuration keeps the code of `sisifus-tools` from reaching the disk, processes or the network on
-its own.
+the policy allows a call only if that level is granted: today `Pure`, for tools that compute from
+their arguments, such as `echo`, and `ReadProject`, for tools that read the project, such as
+`read_file` ([ADR 0012](docs/adr/0012-tool-contract.md)). A clippy configuration keeps the code of
+`sisifus-tools` from reaching the disk, processes or the network except through `ProjectFiles`,
+which reads only inside the project root and refuses sensitive files, such as `.env` and keys, and
+files that `.gitignore` excludes ([ADR 0013](docs/adr/0013-project-root.md)). A session without a
+project root gets no file tools.
 
 ## Logging
 

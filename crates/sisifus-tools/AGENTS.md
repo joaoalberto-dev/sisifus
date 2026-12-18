@@ -1,8 +1,9 @@
 # sisifus-tools
 
-The tools a session can use, and the policy that decides whether they may run. Today the only tool
-is `echo`. The binaries call `toolbox()`, which builds every tool and the policy from one list, and
-never name a tool. The decision is in `docs/adr/0012-tool-contract.md`.
+The tools a session can use, and the policy that decides whether they may run. Today they are
+`echo` and `read_file`. The binaries call `toolbox()`, which builds every tool and the policy from
+one list, and never name a tool. The decisions are in `docs/adr/0012-tool-contract.md` and, for
+files, `docs/adr/0013-project-root.md`.
 
 ## Dependencies
 
@@ -18,9 +19,11 @@ never name a tool. The decision is in `docs/adr/0012-tool-contract.md`.
 | `adapter.rs` | Turns a `BuiltinTool` into the core `Tool`: generates the schema, parses the arguments, cuts the result. |
 | `registry.rs` | `ToolRegistry`: checks names and schemas, rejects duplicates. |
 | `policy.rs` | `AccessPolicy`, and `GRANTED`, the levels allowed by default. `DenyAll`. |
-| `limits.rs` | `Limits`: fixed sizes and times, smaller in tests. |
+| `files.rs` | `ProjectFiles`, the only code that reaches the disk: the root, sensitive and ignored files, `TextFile`, and `Output`, which bounds every result. |
+| `limits.rs` | `Limits`: fixed sizes, smaller in tests. |
 | `tools/` | One file per tool, and `register_all` in `mod.rs`. |
 | `conformance.rs` | Tests that run over every registered tool. |
+| `fixture.rs` | A project on disk for tests, with canaries that no tool may reveal. |
 
 ## Adding a tool
 
@@ -44,9 +47,15 @@ That is all: no binary, no policy and no document changes. A tool of a level tha
   arguments: the schema would no longer describe what is accepted.
 - A tool does not check permission itself. The session asks the policy first. See
   `docs/adr/0005-tool-permissions.md`.
-- A tool reaches nothing except through its `ToolContext`. `clippy.toml` in this crate forbids the
-  file system, processes and the network; CI fails if code here uses them directly. Do not add an
-  `#[expect]` for those lints in a tool.
+- A tool reaches nothing except through its `ToolContext`. Files come from
+  `context.blocking(|files, cancel| …)`, which runs off tokio's worker threads and cancels the work
+  when the call is dropped. `clippy.toml` in this crate forbids the file system, processes and the
+  network; CI fails if code here uses them directly. Only `files.rs` and `fixture.rs` carry an
+  `#[expect]` for those lints. If a tool needs something `ProjectFiles` does not offer, add it there,
+  with its tests.
+- Build every result with `Output`, so that it stays within the limits and its last line tells the
+  model how to get the rest.
+- Check the `CancellationToken` in every loop over files or lines.
 - A tool is cancelled by dropping its future, so it must release everything on drop.
 - Return errors that help the model correct its request, without secrets or absolute paths in
   them.
@@ -55,5 +64,8 @@ That is all: no binary, no policy and no document changes. A tool of a level tha
 ## Tests
 
 `conformance.rs` already tests every tool for valid names, descriptions, closed schemas, its
-examples, invalid and extra arguments, the size of its output and its permission. A tool's own
-tests cover only its behavior. Test the policy with names that almost match.
+examples, invalid and extra arguments, the size of its output and its permission. For tools that
+read the project it also tries escapes (`..`, absolute paths, links out, `.env`, ignored files),
+runs them on the whole root, and checks that a dropped call leaves no work running; none may
+reveal a canary of `fixture.rs`. A tool's own tests cover only its behavior, on the fixture. Test
+the policy with names that almost match.
