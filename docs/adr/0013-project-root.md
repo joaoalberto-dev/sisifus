@@ -3,8 +3,9 @@
 - Status: Accepted
 - Date: 2026-12-18
 
-From [plan 0002](../plans/0002-read-files.md). Accepted with its step 2, which built `ProjectRoot`;
-later steps add what they confirm about the rest.
+From plan 0002, deleted when it was done; its last version is
+`git show a3cb086:docs/plans/0002-read-files.md`. Accepted with its step 2, which built `ProjectRoot`.
+Its last steps built the four file tools, and CI confirmed them on Windows, macOS and Linux.
 
 ## Context
 
@@ -56,7 +57,9 @@ them out and count them. The rules are `.gitignore` at every level, `.git/info/e
 and the user's global Git ignore file, and they apply even without Git. Tests turn off the global
 file. Links are not followed while walking. To decide whether one path is ignored, `read_file` asks the
 same walker, restricted to the path's ancestors, so that precedence and the case of names on disk are
-handled in one place, and a path the walker does not yield is refused.
+handled in one place, and a path the walker does not yield is refused. `list_directory`, `find_files`
+and `search_text` start the same walker at the root, so a file is listed, found or searched exactly
+when `read_file` accepts it; tests check this in both directions.
 
 The checks run in a fixed order: the limit of the root, the sensitive list, the ignore rules.
 

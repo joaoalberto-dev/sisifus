@@ -4,7 +4,9 @@ An AI harness in Rust: a loop that talks to a language model and runs the tools 
 a desktop interface built on [GPUI](https://gpui.rs). It targets Windows, macOS and Linux.
 
 This is an early version. It talks to real models through [OpenRouter](https://openrouter.ai) or
-through [Ollama](https://ollama.com) on your machine. The only tool repeats its input.
+through [Ollama](https://ollama.com) on your machine. Its tools read the files of the project, never
+outside it, and skip what `.gitignore` excludes and files that may hold keys, such as `.env`. No
+tool writes or runs anything.
 
 ## Requirements
 
@@ -48,6 +50,11 @@ cargo run -p sisifus-cli -- "Hello there"  # sends one message and logs what hap
 ```
 
 Both need a model first: see the next section.
+
+The tools read one project, its root. By default it is the current directory; choose another with
+`--root DIR` in the CLI, or as the argument of the window: `sisifus-ui DIR`. Your home directory,
+the root of a disk and the directories of Sisifus are refused, so as not to expose everything. The
+window then still opens, without file tools, and says why; the CLI stops.
 
 In the window, Enter sends the message and Esc cancels the reply. Cmd+Q (macOS) or Ctrl+Q quits.
 `RUST_LOG` selects what is logged, for example `RUST_LOG=debug`.
