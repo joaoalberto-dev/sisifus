@@ -21,6 +21,15 @@ pub(crate) struct Limits {
     pub(crate) binary_probe_bytes: usize,
     /// The most paths `find_files` returns.
     pub(crate) find_results: usize,
+    /// The most matching lines `search_text` returns.
+    pub(crate) search_matches: usize,
+    /// The longest matching line `search_text` shows, in characters.
+    pub(crate) match_chars: usize,
+    /// The largest file `search_text` reads, in bytes. Larger files are skipped and
+    /// counted, so that one file cannot take the whole time of a search.
+    pub(crate) search_file_bytes: u64,
+    /// The most memory a regular expression from the model may compile to, in bytes.
+    pub(crate) regex_bytes: usize,
     /// The most entries `list_directory` returns.
     pub(crate) list_entries: usize,
     /// How long a walk over the project may take. A walk that reaches it returns what it
@@ -37,6 +46,10 @@ impl Default for Limits {
             line_chars: 2000,
             binary_probe_bytes: 8 * 1024,
             find_results: 200,
+            search_matches: 100,
+            match_chars: 300,
+            search_file_bytes: 4 * 1024 * 1024,
+            regex_bytes: 1024 * 1024,
             list_entries: 500,
             walk_time: Duration::from_secs(30),
         }

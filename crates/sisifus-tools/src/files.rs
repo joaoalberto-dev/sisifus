@@ -124,18 +124,51 @@ impl ProjectFiles {
         if !metadata.is_file() {
             return Err(FileError::NotAFile { path: shown() });
         }
-        let mut file = File::open(path.path()).map_err(io_error)?;
+        self.open_checked(path.path(), shown())
+    }
+
+    /// Opens a file that `walk` found, to search it. `None` for a file that is binary or
+    /// larger than the limit of a search, which the caller counts as skipped.
+    pub(crate) fn open_found(
+        &self,
+        file: &WalkedFile<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<TextFile>, FileError> {
+        check(cancel)?;
+        let shown = file.relative.to_owned();
+        let metadata = fs::metadata(file.path).map_err(|source| FileError::Io {
+            path: shown.clone(),
+            source,
+        })?;
+        if !metadata.is_file() || metadata.len() > self.limits.search_file_bytes {
+            return Ok(None);
+        }
+        match self.open_checked(file.path, shown) {
+            Ok(text) => Ok(Some(text)),
+            Err(FileError::Binary { .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Opens a regular file that the checks of the root, the sensitive list and the ignore
+    /// rules already accepted, and refuses it if it looks binary.
+    fn open_checked(&self, path: &Path, shown: String) -> Result<TextFile, FileError> {
+        let io_error = |source| FileError::Io {
+            path: shown.clone(),
+            source,
+        };
+        let mut file = File::open(path).map_err(io_error)?;
         let mut probe = Vec::new();
         (&mut file)
             .take(self.limits.binary_probe_bytes as u64)
             .read_to_end(&mut probe)
             .map_err(io_error)?;
         if probe.contains(&0) {
-            return Err(FileError::Binary { path: shown() });
+            return Err(FileError::Binary { path: shown });
         }
         let reader = BufReader::new(io::Cursor::new(probe).chain(file));
         Ok(TextFile {
-            path: shown(),
+            path: shown,
             reader,
             line_chars: self.limits.line_chars,
             lines_read: 0,
@@ -217,12 +250,12 @@ impl ProjectFiles {
 
     /// Visits the files under the path the model asked for, in walk order: depth first, by
     /// name. Sensitive and ignored files are left out, and links are not followed. Stops when
-    /// `visit` breaks, or at the time limit, which the result reports.
+    /// `visit` breaks or fails, or at the time limit, which the result reports.
     pub(crate) fn walk(
         &self,
         requested: &str,
         cancel: &CancellationToken,
-        mut visit: impl FnMut(&WalkedFile<'_>) -> ControlFlow<()>,
+        mut visit: impl FnMut(&WalkedFile<'_>) -> Result<ControlFlow<()>, FileError>,
     ) -> Result<WalkEnd, FileError> {
         let deadline = Instant::now() + self.limits.walk_time;
         let start = self.resolve(requested)?;
@@ -277,10 +310,11 @@ impl ProjectFiles {
                     .unwrap_or_else(|| relative.rsplit('/').next().unwrap_or(&relative))
             };
             let file = WalkedFile {
+                path: entry.path(),
                 relative: &relative,
                 from_start,
             };
-            if visit(&file).is_break() {
+            if visit(&file)?.is_break() {
                 break;
             }
         }
@@ -415,6 +449,8 @@ impl Glob {
 
 /// A file found by `walk`.
 pub(crate) struct WalkedFile<'a> {
+    /// Where it is on disk, inside the root.
+    pub(crate) path: &'a Path,
     /// Relative to the root, as shown to the model.
     pub(crate) relative: &'a str,
     /// Relative to where the walk started; the file name if the walk started at the file.
@@ -561,8 +597,10 @@ pub(crate) struct TextFile {
 pub(crate) struct Line {
     /// Numbered from 1.
     pub(crate) number: u32,
-    /// Without its line ending, and cut at the limit with a note.
+    /// Without its line ending, and cut at the limit.
     pub(crate) text: String,
+    /// Whether the line was longer than the limit.
+    pub(crate) cut: bool,
 }
 
 impl TextFile {
@@ -630,14 +668,14 @@ impl TextFile {
             self.invalid_utf8 = true;
         }
         let mut text: String = text.into_owned();
-        let too_long = overflowed || text.chars().count() > self.line_chars;
-        if too_long {
+        let cut = overflowed || text.chars().count() > self.line_chars;
+        if cut {
             text = text.chars().take(self.line_chars).collect();
-            text.push_str(&format!("… (line cut at {} characters)", self.line_chars));
         }
         Ok(Some(Line {
             number: self.lines_read,
             text,
+            cut,
         }))
     }
 
@@ -848,7 +886,7 @@ mod tests {
         let end = files
             .walk("", &CancellationToken::new(), |file| {
                 found.push(file.relative.to_owned());
-                ControlFlow::Continue(())
+                Ok(ControlFlow::Continue(()))
             })
             .unwrap();
         assert!(!end.stopped);
@@ -885,7 +923,7 @@ mod tests {
         let result = files.walk("many", &cancel, |_| {
             visited += 1;
             cancel.cancel();
-            ControlFlow::Continue(())
+            Ok(ControlFlow::Continue(()))
         });
         assert!(matches!(result, Err(FileError::Cancelled)), "{result:?}");
         assert_eq!(visited, 1);

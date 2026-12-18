@@ -61,8 +61,13 @@ impl BuiltinTool for ReadFile {
                     if line.number < first {
                         continue;
                     }
+                    let cut = if line.cut {
+                        format!("… (line cut at {} characters)", limits.line_chars)
+                    } else {
+                        String::new()
+                    };
                     let fits = line.number - first < count
-                        && output.push(&format!("{:>6}\t{}", line.number, line.text));
+                        && output.push(&format!("{:>6}\t{}{cut}", line.number, line.text));
                     if !fits {
                         more = true;
                         break;

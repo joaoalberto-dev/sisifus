@@ -1,7 +1,7 @@
 # sisifus-tools
 
 The tools a session can use, and the policy that decides whether they may run. Today they are
-`echo`, `read_file`, `list_directory` and `find_files`. The binaries call `toolbox()`, which builds every tool and the policy from
+`echo`, `read_file`, `list_directory`, `find_files` and `search_text`. The binaries call `toolbox()`, which builds every tool and the policy from
 one list, and never name a tool. The decisions are in `docs/adr/0012-tool-contract.md` and, for
 files, `docs/adr/0013-project-root.md`.
 
@@ -29,8 +29,8 @@ files, `docs/adr/0013-project-root.md`.
 
 1. Create `src/tools/<name>.rs` with a unit struct that implements `BuiltinTool`, and an arguments
    struct with `#[derive(Deserialize, JsonSchema)]`, `#[serde(deny_unknown_fields)]` and a doc
-   comment on every field: the comment is what the model reads. `tools/echo.rs` is the smallest
-   example.
+   comment on every field: the comment is what the model reads. Wrap it freely: the adapter joins
+   its lines, and keeps blank lines between paragraphs. `tools/echo.rs` is the smallest example.
 2. In `src/tools/mod.rs`, add `mod <name>;` and one `registry.add(...)?;` line in `register_all`.
 3. Run `INSTA_UPDATE=always cargo nextest run -p sisifus-tools`, then read the diff of
    `src/snapshots/sisifus_tools__conformance__specs.snap`. It shows exactly what the model will be
