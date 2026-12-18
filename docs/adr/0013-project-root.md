@@ -1,10 +1,10 @@
 # 0013. Confine file tools to the project root
 
 - Status: Proposed
-- Date: 2026-12-17
+- Date: 2026-12-18
 
-Draft from [plan 0002](../plans/0002-read-files.md). It becomes Accepted in the steps of that plan that
-implement each part.
+Draft from [plan 0002](../plans/0002-read-files.md). It becomes Accepted in step 2 of that plan, and
+later steps add what they confirm.
 
 ## Context
 
@@ -22,11 +22,14 @@ keys and session logs of Sisifus itself.
 
 **A project root**, chosen by the user: `--root` in the CLI, the first argument of the window, or the
 current directory. The root of a file system, the home directory, and any directory that contains or
-is inside the configuration or data directory of Sisifus are refused.
+is inside the configuration or data directory of Sisifus are refused. Without an accepted root the
+session has no file tools: the CLI fails before it creates a session log, and the window opens with a
+notice that says why and how to start it with a folder.
 
 **`ProjectRoot` in `sisifus-platform`** is the only code that turns a path written by the model into
 a path on disk. It refuses, on every system, empty paths, NUL bytes, absolute and drive-relative
-forms, UNC and `\\?\` prefixes, `..`, components with `:` and Windows device names. It then
+forms, UNC and `\\?\` prefixes, `..`, components with `:`, components that end with a dot or a space,
+and Windows device names. It then
 canonicalizes the path, which resolves links, junctions and the case of names, and requires the
 result to be inside the canonical root. Its tests run on the three systems in CI. Paths are shown to
 the model only relative to the root, with `/`.
@@ -35,19 +38,22 @@ the model only relative to the root, with `/`.
 every read tool needs: the root, the sensitive files, ignored files, limits and cancellation.
 [ADR 0012](0012-tool-contract.md) explains how tools are kept from going around it.
 
-**Sensitive files are refused**, from a fixed list: anything inside the directories of Sisifus,
-`credentials.json`, `.env` and `.env.*` without exceptions,
-`.git/`, the credential directories and files of common tools (`.ssh/`, `.gnupg/`, `.aws/`, `.azure/`,
-`.kube/`, `.docker/config.json`, `.netrc`, `.npmrc`, `.pypirc`), private SSH keys, and `*.pem`, `*.key`,
-`*.p12`, `*.pfx`, `*.jks`, `*.keystore`. Matching uses the canonical path, ignores ASCII case and
-trailing dots and spaces. Reading one fails with a message that names the rule; listings and searches
-leave them out and say how many.
+**Sensitive files are refused**, from a fixed list, at any depth: anything inside the directories of
+Sisifus (defense in depth, since refused roots already keep them out), `credentials.json`, `.env`,
+`.env.*` and `.envrc` without exceptions, `.git/` and `.git-credentials`, the credential directories
+and files of common tools (`.ssh/`, `.gnupg/`, `.aws/`, `.azure/`, `.kube/`, `.docker/config.json`,
+`.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.htpasswd`, `.vault-token`, `.terraformrc`, `*.tfvars`),
+private SSH keys, and `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.kdbx`. Matching uses
+the canonical path and ignores ASCII case. Reading one fails with a message that names the rule;
+listings and searches leave them out and say how many.
 
 **Ignored files are refused like sensitive ones**, to err on the side of safety: what a user keeps out
 of their repository is where local secrets usually are. Reading one fails; listings and searches leave
 them out and count them. The rules are `.gitignore` at every level, `.git/info/exclude`, `.ignore`
 and the user's global Git ignore file, and they apply even without Git. Tests turn off the global
-file. Links are not followed while walking.
+file. Links are not followed while walking. To decide whether one path is ignored, `read_file` asks the
+same walker, restricted to the path's ancestors, so that precedence and the case of names on disk are
+handled in one place, and a path the walker does not yield is refused.
 
 The checks run in a fixed order: the limit of the root, the sensitive list, the ignore rules.
 
@@ -57,8 +63,9 @@ stays private to the user and already holds what tools read, and the model never
 
 **Limits:** at most 32 KiB per result; binary files, detected by a NUL byte in the first 8 KiB, are
 refused; text is read as UTF-8, with invalid bytes replaced and a note; searches skip files over
-4 MiB and stop after 30 seconds. Blocking work runs off tokio's worker threads and stops soon after
-the turn is cancelled.
+4 MiB, and every walk stops after 30 seconds. Blocking work runs off tokio's worker threads and stops
+at its next check of a `CancellationToken` after the turn is cancelled. The limit is per result, so
+models with a context window under about 16,000 tokens are not supported by these tools.
 
 This adds the dependencies `ignore` and `globset` (Unlicense OR MIT), from ripgrep, because Git's
 ignore rules are too subtle to copy partly, and `regex` (MIT OR Apache-2.0), already compiled by GPUI,
@@ -85,6 +92,9 @@ whose searches take linear time, so a pattern from the model cannot hang a searc
 - A link could change between the check and the opening of a file. Only another program can do this
   while tools only read. The plan that adds editing must close it.
 - The sensitive list protects conventions, not secrets in arbitrary files.
-- Generated code and build output, usually ignored, cannot be read even when they are the answer.
+- Generated code, build output and dependencies, usually ignored (`target/`, `node_modules/`,
+  `dist/`, vendored sources), cannot be read even when they are the answer.
+- Names that Windows reserves for devices, such as `aux.c` or `con.go`, are refused on every system,
+  so that the behavior is the same and testable everywhere.
 - With the global ignore file, the same project can show different files on two machines.
 - Everything a tool reads goes to the service that runs the model, and into the session log.
