@@ -1,10 +1,10 @@
 # 0013. Confine file tools to the project root
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-18
 
-Draft from [plan 0002](../plans/0002-read-files.md). It becomes Accepted in step 2 of that plan, and
-later steps add what they confirm.
+From [plan 0002](../plans/0002-read-files.md). Accepted with its step 2, which built `ProjectRoot`;
+later steps add what they confirm about the rest.
 
 ## Context
 
@@ -27,12 +27,15 @@ session has no file tools: the CLI fails before it creates a session log, and th
 notice that says why and how to start it with a folder.
 
 **`ProjectRoot` in `sisifus-platform`** is the only code that turns a path written by the model into
-a path on disk. It refuses, on every system, empty paths, NUL bytes, absolute and drive-relative
-forms, UNC and `\\?\` prefixes, `..`, components with `:`, components that end with a dot or a space,
-and Windows device names. It then
-canonicalizes the path, which resolves links, junctions and the case of names, and requires the
-result to be inside the canonical root. Its tests run on the three systems in CI. Paths are shown to
-the model only relative to the root, with `/`.
+a path on disk. It refuses, on every system, NUL bytes, absolute and drive-relative forms, UNC and
+`\\?\` prefixes, `..`, components with `:`, components that end with a dot or a space, and Windows
+device names. `""` and `"."` name the root. It then canonicalizes the path, which resolves links,
+junctions, 8.3 short names and the case of names, and requires the result to be inside the
+canonical root. Its tests run on the three systems in CI, which showed that canonicalization gives the
+case of the names on disk on macOS and Windows, and that the Windows runner can create file links.
+Paths are shown to the model only relative to the root, with `/`, and an error never shows an
+absolute path the model did not write. A network path is refused from its text, never looked up,
+because on Windows looking it up may send the user's credentials to the server.
 
 **`ProjectFiles` in `sisifus-tools`** is the only way tools reach the disk, and it applies everything
 every read tool needs: the root, the sensitive files, ignored files, limits and cancellation.
