@@ -10,6 +10,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Helpers for the tests of other crates, such as creating links, which need conditions on the
+# operating system that only this crate may contain.
+test-support = []
+
 [dependencies]
 directories.workspace = true
 tempfile.workspace = true
