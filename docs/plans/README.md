@@ -4,7 +4,11 @@ A feature that takes more than one small pull request starts as a plan in this d
 written and reviewed before the code. Finding a wrong assumption in a page of text is cheaper
 than finding it in an implementation.
 
-There are no plans at the moment. The next one is number 0002.
+| Plan | Status |
+| --- | --- |
+| [0002. Read files of the project, and a contract for every tool](0002-read-files.md) | Reviewed, not started |
+
+The next one is number 0003.
 
 ## Writing a plan
 
