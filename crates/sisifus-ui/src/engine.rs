@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use sisifus_config::Connection;
 use sisifus_core::{EventSink, Session, SessionEvent, SinkError};
-use sisifus_platform::ProjectRoot;
+use sisifus_platform::{ProjectRoot, system_name};
 use sisifus_store::SessionLog;
-use sisifus_tools::ToolEnvironment;
+use sisifus_tools::{Date, ToolEnvironment};
 use tokio::{
     runtime::Runtime,
     sync::{mpsc, oneshot},
@@ -133,7 +133,16 @@ async fn run(
         Ok(root) => tracing::info!(root = root.as_str(), "project root"),
         Err(reason) => tracing::warn!(reason, "no project root"),
     }
-    let log = SessionLog::create(&sessions, project.as_ref().ok().map(ProjectRoot::as_str))?;
+    let instructions = sisifus_tools::instructions(
+        project.as_ref().ok().map(ProjectRoot::name),
+        system_name(),
+        Date::today(),
+    );
+    let log = SessionLog::create(
+        &sessions,
+        project.as_ref().ok().map(ProjectRoot::as_str),
+        &instructions,
+    )?;
     let environment = ToolEnvironment::new(project.as_ref().ok().cloned(), protected);
     let project = project.map(|root| root.as_str().to_owned());
     tracing::info!(provider_id, model, path = %log.path().display(), "session started");
@@ -144,8 +153,7 @@ async fn run(
         provider,
         toolbox.tools,
         toolbox.policy,
-        // The instructions of ADR 0014 come with step 4 of plan 0003.
-        String::new(),
+        instructions,
     );
 
     // Fails only if the window is gone, and then the loop below ends too.
@@ -233,12 +241,11 @@ mod tests {
 
         let log = fs::read_dir(&directory).unwrap().next().unwrap().unwrap();
         let events = sisifus_store::read_events(&log.path()).unwrap();
-        assert_eq!(
+        assert!(matches!(
             events.first(),
-            Some(&SessionEvent::SessionStarted {
-                project_root: Some(expected_root)
-            })
-        );
+            Some(SessionEvent::SessionStarted { project_root: Some(root), instructions })
+                if *root == expected_root && instructions.contains("a project named")
+        ));
         assert!(matches!(
             events.last(),
             Some(SessionEvent::TurnFinished {
@@ -272,10 +279,11 @@ mod tests {
 
         let log = fs::read_dir(&directory).unwrap().next().unwrap().unwrap();
         let events = sisifus_store::read_events(&log.path()).unwrap();
-        assert_eq!(
-            events,
-            [SessionEvent::SessionStarted { project_root: None }]
-        );
+        assert!(matches!(
+            events.as_slice(),
+            [SessionEvent::SessionStarted { project_root: None, instructions }]
+                if instructions.contains("This session has no project")
+        ));
     }
 
     #[test]

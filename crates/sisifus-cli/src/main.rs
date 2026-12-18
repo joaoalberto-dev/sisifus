@@ -15,9 +15,9 @@ use anyhow::Context;
 use secrecy::SecretString;
 use sisifus_config::{Directories, Selection};
 use sisifus_core::{EventSink, Provider, Session, SessionEvent, SinkError, TurnOutcome};
-use sisifus_platform::{AppDirs, ProjectRoot, check_root, home_dir};
+use sisifus_platform::{AppDirs, ProjectRoot, check_root, home_dir, system_name};
 use sisifus_store::SessionLog;
-use sisifus_tools::ToolEnvironment;
+use sisifus_tools::{Date, ToolEnvironment};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
@@ -143,10 +143,12 @@ async fn run_turn(
     );
     let sessions = directories.data.join("sessions");
     let protected = vec![directories.config.clone(), directories.data.clone()];
+    let instructions = sisifus_tools::instructions(Some(root.name()), system_name(), Date::today());
     let environment = ToolEnvironment::new(Some(root.clone()), protected);
     run(
         &sessions,
         Some(root.as_str()),
+        instructions,
         environment,
         connection.provider,
         message,
@@ -158,21 +160,21 @@ async fn run_turn(
 async fn run(
     sessions: &Path,
     project_root: Option<&str>,
+    instructions: String,
     environment: ToolEnvironment,
     provider: Arc<dyn Provider>,
     message: String,
     cancel: &CancellationToken,
 ) -> anyhow::Result<(TurnOutcome, SessionLog)> {
-    let log =
-        SessionLog::create(sessions, project_root).context("could not create the session log")?;
+    let log = SessionLog::create(sessions, project_root, &instructions)
+        .context("could not create the session log")?;
     let toolbox = sisifus_tools::toolbox(environment)?;
     let mut session = Session::new(
         log.id().clone(),
         provider,
         toolbox.tools,
         toolbox.policy,
-        // The instructions of ADR 0014 come with step 4 of plan 0003.
-        String::new(),
+        instructions,
     );
 
     let mut sink = LoggingSink(log);
@@ -212,6 +214,7 @@ mod tests {
         let (outcome, log) = run(
             directory.path(),
             None,
+            "Demo instructions.".into(),
             ToolEnvironment::default(),
             Arc::new(FakeProvider::demo()),
             "Hello!".into(),
@@ -363,12 +366,26 @@ mod tests {
         assert!(!log.contains("the-key"));
         let root = ProjectRoot::new(&project).unwrap();
         let events = sisifus_store::read_events(&log_path).unwrap();
-        assert_eq!(
-            events.first(),
-            Some(&SessionEvent::SessionStarted {
-                project_root: Some(root.as_str().into()),
-            })
+        // The model is told the name of the project, never its absolute path.
+        let Some(SessionEvent::SessionStarted {
+            project_root,
+            instructions,
+        }) = events.first()
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!(project_root.as_deref(), Some(root.as_str()));
+        assert!(
+            instructions.starts_with(r#"You are working on a project named "project""#),
+            "{instructions}"
         );
+        // Checked in parts: the order of the fields depends on the features of `serde_json`.
+        assert!(request.contains(r#""role":"system""#), "{request}");
+        assert!(
+            request.contains(r#"You are working on a project named \"project\""#),
+            "{request}"
+        );
+        assert!(!request.contains(root.as_str()), "{request}");
     }
 
     /// The CLI shows events with `Debug`. A file read by a tool must not be able to send

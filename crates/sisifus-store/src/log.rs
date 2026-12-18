@@ -36,17 +36,23 @@ pub struct SessionLog {
 
 impl SessionLog {
     /// Creates a log with a new identifier in `directory`, which is created if necessary.
-    /// Its first record is [`SessionEvent::SessionStarted`], with `project_root`, so that
-    /// every log says which project it was about.
+    /// Its first record is [`SessionEvent::SessionStarted`], with `project_root` and the
+    /// `instructions` of the session, so that every log says which project it was about and
+    /// everything the model was told.
     ///
     /// # Errors
     ///
     /// Fails if the directory or the file cannot be created, or the first record cannot be
     /// written.
-    pub fn create(directory: &Path, project_root: Option<&str>) -> Result<Self, StoreError> {
+    pub fn create(
+        directory: &Path,
+        project_root: Option<&str>,
+        instructions: &str,
+    ) -> Result<Self, StoreError> {
         let mut log = Self::create_empty(directory)?;
         log.append(&SessionEvent::SessionStarted {
             project_root: project_root.map(str::to_owned),
+            instructions: instructions.to_owned(),
         })?;
         Ok(log)
     }

@@ -1,7 +1,10 @@
 //! What the model reads before the conversation: the name of the project, the system, the
 //! date, and how to name paths. See `docs/adr/0014-tell-the-model-the-project-name.md`.
 
-use std::fmt;
+use std::{
+    fmt,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 /// A day of the calendar, in UTC.
 ///
@@ -16,6 +19,15 @@ pub struct Date {
 }
 
 impl Date {
+    /// Today, in UTC, by the clock of the system. A clock set before 1970 gives 1970-01-01.
+    pub fn today() -> Self {
+        let seconds = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|since| since.as_secs())
+            .unwrap_or_default();
+        Self::from_unix_seconds(seconds)
+    }
+
     /// The day in UTC of a time given in seconds since 1970-01-01 00:00 UTC.
     pub fn from_unix_seconds(seconds: u64) -> Self {
         // `civil_from_days` by Howard Hinnant, for days since 1970: years of 400 years

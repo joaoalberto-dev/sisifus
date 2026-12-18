@@ -1,9 +1,11 @@
 # 0014. Tell the model the name of the project, the system and the date, through instructions
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-18
 
-Implemented by [plan 0003](../plans/0003-instructions.md).
+Implemented by plan 0003, deleted when it was done; its last version is
+`git show 27d1c2a:docs/plans/0003-instructions.md`. Its step 3 takes the name of the project rather
+than the `ProjectRoot`, so that tests can try names no file system allows.
 
 Changes two points of [ADR 0013](0013-project-root.md). The model now sees the last name of the root,
 never the rest of its path, where 0013 says "the model never sees the root". And a path may start with
