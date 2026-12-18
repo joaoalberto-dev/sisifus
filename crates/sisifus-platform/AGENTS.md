@@ -1,7 +1,9 @@
 # sisifus-platform
 
 Everything that differs between Windows, macOS and Linux: the directories of the application,
-files that only the user can read, and running a command in the system shell.
+files that only the user can read, running a command in the system shell, and the project root,
+which turns a path written by a model into a path on disk only if it stays inside the root
+(`project_root.rs`, `docs/adr/0013-project-root.md`).
 
 ## Dependencies
 
@@ -17,6 +19,14 @@ files that only the user can read, and running a command in the system shell.
   hidden, document it on the function.
 - Keep each condition on a small private function, with the shared code outside it.
 - `shell_command` interprets its text. Never build that text from untrusted input.
+- `ProjectRoot::resolve` takes text from a model. Its checks on the text are the same on every
+  system, so that a test on Linux proves the Windows rules too. Never index that text by bytes: a
+  model can send any character. Never look up a network path (`\\server\share`): on Windows,
+  only looking it up may send the credentials of the user to the server.
+- Error messages for a model never contain an absolute path it did not write.
+- The feature `test-support` exports helpers for the tests of other crates, such as
+  `link_directory`, because those crates may not contain conditions on the system. Enable it
+  only in `[dev-dependencies]`.
 
 ## Tests
 
@@ -24,6 +34,6 @@ The tests run on the three systems in CI. Before pushing, check that the others 
 
 ```sh
 rustup target add x86_64-pc-windows-msvc aarch64-apple-darwin
-cargo clippy -p sisifus-platform --all-targets --target x86_64-pc-windows-msvc
-cargo clippy -p sisifus-platform --all-targets --target aarch64-apple-darwin
+cargo clippy -p sisifus-platform --all-targets --all-features --target x86_64-pc-windows-msvc
+cargo clippy -p sisifus-platform --all-targets --all-features --target aarch64-apple-darwin
 ```

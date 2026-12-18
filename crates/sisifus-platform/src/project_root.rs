@@ -204,11 +204,15 @@ impl ProjectRoot {
     ///
     /// Fails if the path does not exist, leaves the root, or is not valid UTF-8.
     pub fn contains(&self, found: &Path) -> Result<ProjectPath, PathError> {
-        let shown = found
-            .strip_prefix(self.path())
-            .unwrap_or(found)
-            .to_string_lossy()
-            .replace('\\', "/");
+        // Only the part inside the root, or else the last name: a message for the model never
+        // contains an absolute path that it did not write.
+        let shown = match found.strip_prefix(self.path()) {
+            Ok(relative) => relative.to_string_lossy().replace('\\', "/"),
+            Err(_) => found
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        };
         let canonical = fs::canonicalize(found).map_err(|source| match source.kind() {
             io::ErrorKind::NotFound => PathError::NotFound {
                 requested: shown.clone(),
@@ -604,19 +608,33 @@ mod tests {
     #[test]
     fn contains_checks_entries_found_while_walking() {
         let fixture = Fixture::new();
-        let project = fixture.project();
+        // A walk starts at the canonical root, so its entries share that prefix.
+        let project = fixture.root.path().to_path_buf();
         let inside = fixture.root.contains(&project.join("src")).unwrap();
         assert_eq!(inside.relative(), "src");
         assert!(matches!(
             fixture.root.contains(&project.join("out")),
             Err(PathError::Outside { requested }) if requested == "out"
         ));
-        assert!(matches!(
-            fixture
-                .root
-                .contains(&fixture.scratch.path().join("outside")),
-            Err(PathError::Outside { .. })
-        ));
+
+        // A path that does not start at the root shows only its last name.
+        let outside = fixture.scratch.path().join("outside");
+        let error = fixture.root.contains(&outside).unwrap_err();
+        assert!(
+            matches!(&error, PathError::Outside { requested } if requested == "outside"),
+            "{error:?}"
+        );
+        // Through the root as the system gave it, which need not be canonical.
+        let error = fixture
+            .root
+            .contains(&fixture.project().join("out"))
+            .unwrap_err();
+        assert!(matches!(error, PathError::Outside { .. }), "{error:?}");
+        let shown = error.to_string();
+        assert!(
+            !shown.contains(fixture.scratch.path().to_str().unwrap()),
+            "{shown}"
+        );
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
