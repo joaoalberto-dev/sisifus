@@ -4,6 +4,7 @@ mod echo;
 mod find_files;
 mod list_directory;
 mod read_file;
+mod search_text;
 
 use crate::{ToolboxError, registry::ToolRegistry};
 
@@ -13,5 +14,6 @@ pub(crate) fn register_all(registry: &mut ToolRegistry) -> Result<(), ToolboxErr
     registry.add(read_file::ReadFile)?;
     registry.add(list_directory::ListDirectory)?;
     registry.add(find_files::FindFiles)?;
+    registry.add(search_text::SearchText)?;
     Ok(())
 }

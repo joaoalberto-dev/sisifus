@@ -34,7 +34,7 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
           ]
         },
         "pattern": {
-          "description": "A glob. Without `/` it matches the file name at any depth, such as `*.rs`. With `/` it\nmatches the path from `path`, such as `src/**/test_*.py`. `*` stays within one\ndirectory; `**` crosses them. Case matters.",
+          "description": "A glob. Without `/` it matches the file name at any depth, such as `*.rs`. With `/` it matches the path from `path`, such as `src/**/test_*.py`. `*` stays within one directory; `**` crosses them. Case matters.",
           "type": "string"
         }
       },
@@ -100,5 +100,54 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
       "type": "object"
     },
     "name": "read_file"
+  },
+  {
+    "description": "Searches the text files of the project for a regular expression (Rust syntax, like ripgrep). Returns matching lines with their path and number. Skips ignored, binary and very large files.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "case_sensitive": {
+          "default": null,
+          "description": "Whether upper and lower case must match. Default true.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "glob": {
+          "default": null,
+          "description": "Only files that match this glob, such as `*.rs`. Without `/` it matches the file name; with `/`, the path from `path`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "literal": {
+          "default": null,
+          "description": "Treat `pattern` as plain text, not a regular expression. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "path": {
+          "default": null,
+          "description": "A file or directory to search, relative to the project root. Default: the root.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pattern": {
+          "description": "A regular expression in Rust syntax, like ripgrep, matched against each line. Or plain text, if `literal` is true.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "type": "object"
+    },
+    "name": "search_text"
   }
 ]

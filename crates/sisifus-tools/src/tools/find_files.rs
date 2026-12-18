@@ -45,14 +45,14 @@ impl BuiltinTool for FindFiles {
                 let mut more = false;
                 let end = files.walk(&path, cancel, |file| {
                     if !glob.matches(file) {
-                        return ControlFlow::Continue(());
+                        return Ok(ControlFlow::Continue(()));
                     }
                     if shown == limits.find_results || !output.push(file.relative) {
                         more = true;
-                        return ControlFlow::Break(());
+                        return Ok(ControlFlow::Break(()));
                     }
                     shown += 1;
-                    ControlFlow::Continue(())
+                    Ok(ControlFlow::Continue(()))
                 })?;
 
                 let mut notes = Vec::new();

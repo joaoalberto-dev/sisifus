@@ -180,6 +180,11 @@ fn descriptions_are_present() {
         for (argument, schema) in properties.into_iter().flatten() {
             let description = schema["description"].as_str().unwrap_or_default();
             assert!(
+                !description.replace("\n\n", "").contains('\n'),
+                "the description of `{argument}` of `{}` is broken across lines",
+                spec.name
+            );
+            assert!(
                 !description.trim().is_empty(),
                 "the argument `{argument}` of `{}` has no description: add a doc comment",
                 spec.name

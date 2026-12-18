@@ -56,7 +56,9 @@ impl<T: BuiltinTool> Tool for Registered<T> {
 /// The JSON Schema of the arguments, as the model receives it.
 ///
 /// Subschemas are inlined, because some services do not resolve `$ref`. The `$schema` and
-/// `title` keys are left out: they tell the model nothing.
+/// `title` keys are left out: they tell the model nothing. Descriptions come from doc
+/// comments, wrapped to fit the source; their lines are joined, so that the model reads
+/// sentences, not the width of our editor.
 fn schema_for<A: schemars::JsonSchema>() -> serde_json::Value {
     let mut schema = SchemaSettings::draft2020_12()
         .with(|settings| {
@@ -66,7 +68,33 @@ fn schema_for<A: schemars::JsonSchema>() -> serde_json::Value {
         .into_generator()
         .into_root_schema_for::<A>();
     schema.remove("title");
-    schema.to_value()
+    let mut value = schema.to_value();
+    unwrap_descriptions(&mut value);
+    value
+}
+
+/// Joins the lines of every description, keeping blank lines between paragraphs.
+fn unwrap_descriptions(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, child) in map.iter_mut() {
+                match child {
+                    serde_json::Value::String(text) if key == "description" => {
+                        *text = text
+                            .split("\n\n")
+                            .map(|paragraph| {
+                                paragraph.split_whitespace().collect::<Vec<_>>().join(" ")
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n\n");
+                    }
+                    _ => unwrap_descriptions(child),
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(unwrap_descriptions),
+        _ => {}
+    }
 }
 
 /// Cuts `output` so that it fits in `max_bytes`, note included, at a character boundary.
@@ -88,6 +116,22 @@ fn cut(mut output: String, max_bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn descriptions_are_unwrapped_but_keep_paragraphs() {
+        let mut value = serde_json::json!({
+            "description": "One line\nwrapped.\n\nA second\n  paragraph.",
+            "properties": {"a": {"description": "x\ny"}},
+        });
+        unwrap_descriptions(&mut value);
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "description": "One line wrapped.\n\nA second paragraph.",
+                "properties": {"a": {"description": "x y"}},
+            })
+        );
+    }
 
     #[test]
     fn short_output_is_unchanged() {

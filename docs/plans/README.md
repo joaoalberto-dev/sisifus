@@ -6,7 +6,7 @@ than finding it in an implementation.
 
 | Plan | Status |
 | --- | --- |
-| [0002. Read files of the project, and a contract for every tool](0002-read-files.md) | In progress: steps 1 to 6 of 8 done |
+| [0002. Read files of the project, and a contract for every tool](0002-read-files.md) | In progress: steps 1 to 7 of 8 done |
 
 The next one is number 0003.
 
