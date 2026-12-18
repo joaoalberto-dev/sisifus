@@ -1,7 +1,8 @@
 ---
 source: crates/sisifus-cli/src/main.rs
-expression: "std::fs::read_to_string(log.path()).unwrap()"
+expression: "fs::read_to_string(log.path()).unwrap()"
 ---
+{"schema_version":1,"event":{"type":"session_started","project_root":null}}
 {"schema_version":1,"event":{"type":"user_message","turn_id":1,"text":"Hello!"}}
 {"schema_version":1,"event":{"type":"assistant_delta","turn_id":1,"text":"Let "}}
 {"schema_version":1,"event":{"type":"assistant_delta","turn_id":1,"text":"me "}}

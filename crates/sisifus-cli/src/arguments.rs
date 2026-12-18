@@ -5,15 +5,19 @@ use sisifus_config::Selection;
 
 const USAGE: &str = "\
 Usage:
-  sisifus-cli [--provider ID] [--model MODEL] [--] MESSAGE...
+  sisifus-cli [--provider ID] [--model MODEL] [--root DIR] [--] MESSAGE...
   sisifus-cli auth set ID
-  sisifus-cli auth remove ID";
+  sisifus-cli auth remove ID
+
+--root is the directory of the project. Without it, the current directory.";
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Command {
     /// Run one turn.
     Turn {
         selection: Selection,
+        /// The directory of the project, if one was given.
+        root: Option<String>,
         message: String,
     },
     /// Ask for the key of a provider and save it.
@@ -53,6 +57,7 @@ fn parse_auth(arguments: &[String]) -> anyhow::Result<Command> {
 
 fn parse_turn(arguments: &[String]) -> anyhow::Result<Command> {
     let mut selection = Selection::default();
+    let mut root = None;
     let mut rest = arguments;
     while let [flag, after @ ..] = rest
         && flag.starts_with('-')
@@ -62,6 +67,7 @@ fn parse_turn(arguments: &[String]) -> anyhow::Result<Command> {
             "--" => break,
             "--provider" => ("--provider", &mut selection.provider),
             "--model" => ("--model", &mut selection.model),
+            "--root" => ("--root", &mut root),
             _ => bail!("unknown option. To send it as a message, write \"--\" before.\n\n{USAGE}"),
         };
         let [value, after @ ..] = rest else {
@@ -80,7 +86,11 @@ fn parse_turn(arguments: &[String]) -> anyhow::Result<Command> {
     if message.trim().is_empty() {
         bail!("there is no message.\n\n{USAGE}");
     }
-    Ok(Command::Turn { selection, message })
+    Ok(Command::Turn {
+        selection,
+        root,
+        message,
+    })
 }
 
 #[cfg(test)]
@@ -98,13 +108,35 @@ mod tests {
                 provider: provider.map(Into::into),
                 model: model.map(Into::into),
             },
+            root: None,
             message: message.into(),
+        }
+    }
+
+    fn with_root(command: Command, directory: &str) -> Command {
+        match command {
+            Command::Turn {
+                selection, message, ..
+            } => Command::Turn {
+                selection,
+                root: Some(directory.into()),
+                message,
+            },
+            other => other,
         }
     }
 
     #[test]
     fn every_form_is_understood() {
-        let cases: [(&[&str], Command); 9] = [
+        let cases: [(&[&str], Command); 11] = [
+            (
+                &["--root", "app", "hi"],
+                with_root(turn(None, None, "hi"), "app"),
+            ),
+            (
+                &["--model", "m", "--root", "../app", "hi"],
+                with_root(turn(None, Some("m"), "hi"), "../app"),
+            ),
             (&["hello", "there"], turn(None, None, "hello there")),
             (&["--model", "m", "hi"], turn(None, Some("m"), "hi")),
             (
@@ -142,7 +174,12 @@ mod tests {
     fn mistakes_show_the_usage_and_never_the_argument() {
         const KEY: &str = "sk-very-secret";
         let with_equals = format!("--key={KEY}");
-        let cases: [(&[&str], &str); 15] = [
+        let cases: [(&[&str], &str); 17] = [
+            (&["--root"], "--root needs a value"),
+            (
+                &["--root", "a", "--root", "b", "hi"],
+                "--root appears twice",
+            ),
             (&[], "no message"),
             (&[" "], "no message"),
             (&["--"], "no message"),

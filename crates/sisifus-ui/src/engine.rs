@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use sisifus_config::Connection;
 use sisifus_core::{EventSink, Session, SessionEvent, SinkError};
+use sisifus_platform::ProjectRoot;
 use sisifus_store::SessionLog;
 use sisifus_tools::ToolEnvironment;
 use tokio::{
@@ -36,7 +37,12 @@ pub(crate) struct TurnRequest {
 #[derive(Debug)]
 pub(crate) enum EngineMessage {
     /// The engine is ready for turns. This is the first message, unless it fails.
-    Connected { provider_id: String, model: String },
+    Connected {
+        provider_id: String,
+        model: String,
+        /// The canonical project root, or why the session has none.
+        project: Result<String, String>,
+    },
     /// Something happened in the session. It is already on disk.
     Event(SessionEvent),
     /// The engine cannot go on. No message follows.
@@ -57,11 +63,13 @@ impl EngineHandle {
 
 /// Starts the engine on `runtime`. Returns at once.
 ///
-/// `connect` chooses the provider. It may read files: it runs on a thread of its own.
+/// `connect` chooses the provider, and `open_project` the project root, or says why there is
+/// none. Both may read files: they run on a thread of their own.
 pub(crate) fn start(
     runtime: &Runtime,
     sessions: PathBuf,
     connect: impl FnOnce() -> anyhow::Result<Connection> + Send + 'static,
+    open_project: impl FnOnce() -> Result<ProjectRoot, String> + Send + 'static,
 ) -> Engine {
     let (turns, turn_requests) = mpsc::unbounded_channel();
     // Unbounded because `EventSink::emit` cannot wait. The interface drains it every
@@ -75,6 +83,7 @@ pub(crate) fn start(
         let result = run(
             sessions,
             connect,
+            open_project,
             turn_requests,
             engine_shutdown,
             message_sender.clone(),
@@ -99,29 +108,41 @@ pub(crate) fn start(
 async fn run(
     sessions: PathBuf,
     connect: impl FnOnce() -> anyhow::Result<Connection> + Send + 'static,
+    open_project: impl FnOnce() -> Result<ProjectRoot, String> + Send + 'static,
     mut turns: mpsc::UnboundedReceiver<TurnRequest>,
     shutdown: CancellationToken,
     messages: mpsc::UnboundedSender<EngineMessage>,
 ) -> anyhow::Result<()> {
-    let connecting = tokio::task::spawn_blocking(connect);
-    let Some(connection) = shutdown.run_until_cancelled(connecting).await else {
+    let connecting = tokio::task::spawn_blocking(|| (connect(), open_project()));
+    let Some(setup) = shutdown.run_until_cancelled(connecting).await else {
         return Ok(());
     };
+    let (connection, project) = setup?;
     // Before the log is created, so that a mistake in the configuration leaves no empty one.
     let Connection {
         provider,
         provider_id,
         model,
-    } = connection??;
+    } = connection?;
+    // A refused root is no reason to stop: the session goes on without file tools.
+    let project = project.map(|root| root.as_str().to_owned());
+    match &project {
+        Ok(root) => tracing::info!(root, "project root"),
+        Err(reason) => tracing::warn!(reason, "no project root"),
+    }
 
-    let log = SessionLog::create(&sessions)?;
+    let log = SessionLog::create(&sessions, project.as_deref().ok())?;
     tracing::info!(provider_id, model, path = %log.path().display(), "session started");
 
     let toolbox = sisifus_tools::toolbox(ToolEnvironment::default())?;
     let mut session = Session::new(log.id().clone(), provider, toolbox.tools, toolbox.policy);
 
     // Fails only if the window is gone, and then the loop below ends too.
-    let _ = messages.send(EngineMessage::Connected { provider_id, model });
+    let _ = messages.send(EngineMessage::Connected {
+        provider_id,
+        model,
+        project,
+    });
     let mut sink = InterfaceSink { log, messages };
     while let Some(Some(turn)) = shutdown.run_until_cancelled(turns.recv()).await {
         session
@@ -165,17 +186,24 @@ mod tests {
         })
     }
 
+    fn no_project() -> Result<ProjectRoot, String> {
+        Err("the project root is your home directory".into())
+    }
+
     #[test]
     fn shutting_down_cancels_the_turn_and_completes_the_log() {
         let directory = TempDir::new().unwrap();
+        let project = TempDir::new().unwrap();
+        let root = ProjectRoot::new(project.path()).unwrap();
+        let expected_root = root.as_str().to_owned();
         let runtime = Runtime::new().unwrap();
-        let mut engine = start(&runtime, directory.path().into(), connect);
+        let mut engine = start(&runtime, directory.path().into(), connect, move || Ok(root));
 
         runtime.block_on(async {
             assert!(matches!(
                 engine.messages.recv().await,
-                Some(EngineMessage::Connected { provider_id, model })
-                    if provider_id == "fake" && model == "script"
+                Some(EngineMessage::Connected { provider_id, model, project: Ok(root) })
+                    if provider_id == "fake" && model == "script" && root == expected_root
             ));
             engine.handle.start_turn("hi".into()).unwrap();
             assert!(matches!(
@@ -188,6 +216,12 @@ mod tests {
 
         let log = fs::read_dir(&directory).unwrap().next().unwrap().unwrap();
         let events = sisifus_store::read_events(&log.path()).unwrap();
+        assert_eq!(
+            events.first(),
+            Some(&SessionEvent::SessionStarted {
+                project_root: Some(expected_root)
+            })
+        );
         assert!(matches!(
             events.last(),
             Some(SessionEvent::TurnFinished {
@@ -198,11 +232,40 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_root_still_opens_a_session_without_a_project() {
+        let directory = TempDir::new().unwrap();
+        let runtime = Runtime::new().unwrap();
+        let mut engine = start(&runtime, directory.path().into(), connect, no_project);
+
+        runtime.block_on(async {
+            assert!(matches!(
+                engine.messages.recv().await,
+                Some(EngineMessage::Connected { project: Err(reason), .. })
+                    if reason.contains("home directory")
+            ));
+            engine.handle.shutdown.cancel();
+            assert!(engine.finished.await.is_err());
+        });
+
+        let log = fs::read_dir(&directory).unwrap().next().unwrap().unwrap();
+        let events = sisifus_store::read_events(&log.path()).unwrap();
+        assert_eq!(
+            events,
+            [SessionEvent::SessionStarted { project_root: None }]
+        );
+    }
+
+    #[test]
     fn a_mistake_in_the_configuration_is_reported_and_leaves_no_log() {
         let directory = TempDir::new().unwrap();
         let sessions = directory.path().join("sessions");
         let runtime = Runtime::new().unwrap();
-        let mut engine = start(&runtime, sessions.clone(), || anyhow::bail!("no model"));
+        let mut engine = start(
+            &runtime,
+            sessions.clone(),
+            || anyhow::bail!("no model"),
+            no_project,
+        );
 
         runtime.block_on(async {
             assert!(matches!(
@@ -221,11 +284,16 @@ mod tests {
         let directory = TempDir::new().unwrap();
         let runtime = Runtime::new().unwrap();
         let (release, blocked) = channel::<()>();
-        let engine = start(&runtime, directory.path().into(), move || {
-            // Ends when the test does.
-            let _ = blocked.recv();
-            connect()
-        });
+        let engine = start(
+            &runtime,
+            directory.path().into(),
+            move || {
+                // Ends when the test does.
+                let _ = blocked.recv();
+                connect()
+            },
+            no_project,
+        );
 
         engine.handle.shutdown.cancel();
 

@@ -39,14 +39,19 @@ fn events() -> Vec<SessionEvent> {
 
 #[test]
 fn events_survive_a_round_trip() {
-    let mut log = SessionLog::create(&scratch("round_trip").join("created")).unwrap();
+    let root = "/home/ana/code/app";
+    let mut log = SessionLog::create(&scratch("round_trip").join("created"), Some(root)).unwrap();
     for event in events() {
         log.append(&event).unwrap();
     }
 
-    assert_eq!(read_events(log.path()).unwrap(), events());
+    let mut expected = vec![SessionEvent::SessionStarted {
+        project_root: Some(root.into()),
+    }];
+    expected.extend(events());
+    assert_eq!(read_events(log.path()).unwrap(), expected);
     let text = fs::read_to_string(log.path()).unwrap();
-    assert_eq!(text.lines().count(), 2);
+    assert_eq!(text.lines().count(), 3);
     assert!(
         text.lines()
             .all(|line| line.starts_with(r#"{"schema_version":1,"#))
@@ -57,7 +62,7 @@ fn events_survive_a_round_trip() {
 fn logs_created_at_the_same_moment_do_not_collide() {
     let directory = scratch("collisions");
     let logs: Vec<_> = (0..20)
-        .map(|_| SessionLog::create(&directory).unwrap())
+        .map(|_| SessionLog::create(&directory, None).unwrap())
         .collect();
 
     let mut ids: Vec<_> = logs.iter().map(|log| log.id().as_str()).collect();
@@ -105,4 +110,24 @@ fn damaged_records_are_rejected() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn the_first_record_names_the_project_root_or_null() {
+    let directory = scratch("first_record");
+    let with_root = SessionLog::create(&directory, Some(r"C:\code\app")).unwrap();
+    let without = SessionLog::create(&directory, None).unwrap();
+
+    let first_line = |log: &SessionLog| {
+        let text = fs::read_to_string(log.path()).unwrap();
+        text.lines().next().unwrap().to_owned()
+    };
+    assert_eq!(
+        first_line(&with_root),
+        r#"{"schema_version":1,"event":{"type":"session_started","project_root":"C:\\code\\app"}}"#
+    );
+    assert_eq!(
+        first_line(&without),
+        r#"{"schema_version":1,"event":{"type":"session_started","project_root":null}}"#
+    );
 }

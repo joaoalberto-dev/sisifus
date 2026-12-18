@@ -17,6 +17,8 @@ it to the outside.
 - No type here may be specific to one provider. Providers translate.
 - Every wait in the loop must end on cancellation, and every tool call must get one outcome.
 - Emit an event before acting on it. If the sink fails, stop.
+- `SessionEvent::SessionStarted` has no turn: the store writes it when a log is created, and the
+  loop never emits it. Code that matches events must still handle it.
 - `SessionEvent`, and every type inside it, is written to disk. Changing how they serialize changes
   the file format: see `docs/adr/0004-session-event-log.md` and, before version 1.0,
   `docs/adr/0008-unstable-log-format.md`.

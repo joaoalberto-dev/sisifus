@@ -14,7 +14,9 @@ the quickest way to try a change in the loop.
 - Keep logic out of this crate. If `sisifus-ui` would need it too, it belongs in a library crate.
 - `src/arguments.rs` reads the arguments. Its errors never repeat one that was not understood, because it
   may be a key. A key is never an argument: other programs can see arguments, and shells save them.
-- Connect before creating the session log, so that a mistake in the configuration leaves no empty file.
+- Open the project root and connect before creating the session log, so that a refused root or a
+  mistake in the configuration leaves no file. `--root` chooses the root; without it, the current
+  directory.
 - Output goes through `tracing`. Printing is denied by a lint.
 
 ## Tests
