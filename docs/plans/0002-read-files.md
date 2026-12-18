@@ -1,6 +1,6 @@
 # Plan 0002: read files of the project, and a contract for every tool
 
-- Status: reviewed twice; steps 1 to 5 done. The contract (sections 4.1 to 4.3) is approved, with the
+- Status: reviewed twice; steps 1 to 6 done. The contract (sections 4.1 to 4.3) is approved, with the
   amendments of the second review (section 11).
 - Date: 2026-12-17. Updated on 2026-12-18 with the decisions of both reviews.
 
