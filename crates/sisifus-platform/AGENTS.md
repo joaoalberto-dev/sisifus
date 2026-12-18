@@ -1,7 +1,8 @@
 # sisifus-platform
 
 Everything that differs between Windows, macOS and Linux: the directories of the application,
-files that only the user can read, running a command in the system shell, and the project root,
+files that only the user can read, running a command in the system shell, the name of the system
+(`system.rs`), and the project root,
 which turns a path written by a model into a path on disk only if it stays inside the root
 (`project_root.rs`, `docs/adr/0013-project-root.md`).
 
@@ -23,6 +24,8 @@ which turns a path written by a model into a path on disk only if it stays insid
   system, so that a test on Linux proves the Windows rules too. Never index that text by bytes: a
   model can send any character. Never look up a network path (`\\server\share`): on Windows,
   only looking it up may send the credentials of the user to the server.
+- A path may start with `ProjectRoot::name`, which a model is told (ADR 0014). It stands for the root
+  only when the root holds no entry with that name, so that a path that worked keeps its meaning.
 - Error messages for a model never contain an absolute path it did not write.
 - The feature `test-support` exports helpers for the tests of other crates, such as
   `link_directory`, because those crates may not contain conditions on the system. Enable it

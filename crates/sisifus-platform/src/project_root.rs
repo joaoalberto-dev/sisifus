@@ -163,15 +163,33 @@ impl ProjectRoot {
         Path::new(&self.canonical)
     }
 
+    /// The last name of the canonical path, such as `sisifus`: the only part of the root
+    /// that a model is told. See `docs/adr/0014-tell-the-model-the-project-name.md`.
+    pub fn name(&self) -> &str {
+        // A root that is the root of a file system has no name; `check_root` refuses it.
+        self.path()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+    }
+
     /// Resolves a path that a model wrote, relative to the root, with `/` or `\`. `""` and
-    /// `"."` name the root itself.
+    /// `"."` name the root itself. The path may start with the [name](Self::name) of the
+    /// root, such as `sisifus/README.md`, unless the root holds an entry with that name,
+    /// which then wins.
     ///
     /// # Errors
     ///
     /// Fails unless the path names something that exists inside the root. The checks on
     /// the text are the same on every system, so that a test on one proves the others.
     pub fn resolve(&self, requested: &str) -> Result<ProjectPath, PathError> {
-        let names = check_text(requested, || self.inside(requested))?;
+        let mut names = check_text(requested, || self.inside(requested))?;
+        if names
+            .first()
+            .is_some_and(|first| self.stands_for_root(first))
+        {
+            names.remove(0);
+        }
         let mut path = self.path().to_path_buf();
         path.extend(names);
         let canonical = fs::canonicalize(&path).map_err(|source| match source.kind() {
@@ -212,6 +230,17 @@ impl ProjectRoot {
             },
         })?;
         self.confine(canonical, &shown)
+    }
+
+    /// Whether the first name of a path stands for the root: it is exactly the name of the
+    /// root, and the root holds nothing by that name, so that a path that worked before
+    /// keeps its meaning. A model that was told the name tends to write it. See ADR 0014.
+    fn stands_for_root(&self, first: &str) -> bool {
+        // Only an entry that surely does not exist lets the name stand for the root; any
+        // other answer keeps today's meaning of the path.
+        first == self.name()
+            && fs::symlink_metadata(self.path().join(first))
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
     }
 
     /// Accepts a canonical path only if it is inside the root.
@@ -445,6 +474,76 @@ mod tests {
         assert_eq!(fixture.relative("."), "");
         let main = fixture.root.resolve("src/main.rs").unwrap();
         assert_eq!(fs::read_to_string(main.path()).unwrap(), "fn main() {}");
+    }
+
+    #[test]
+    fn the_root_has_the_name_of_its_directory() {
+        assert_eq!(Fixture::new().root.name(), "project");
+    }
+
+    #[test]
+    fn a_path_may_start_with_the_name_of_the_project() {
+        let fixture = Fixture::new();
+        assert_eq!(fixture.relative("project/README.md"), "README.md");
+        assert_eq!(fixture.relative(r"project\src\main.rs"), "src/main.rs");
+        assert_eq!(fixture.relative("project"), "");
+        assert_eq!(fixture.relative("./project/"), "");
+        // Errors show what the model wrote.
+        assert_eq!(
+            fixture.error("project/missing.md").to_string(),
+            r#""project/missing.md" does not exist"#
+        );
+        // The name is compared exactly, on every system.
+        assert!(matches!(
+            fixture.error("Project/README.md"),
+            PathError::NotFound { .. }
+        ));
+        // Only the first name.
+        assert!(matches!(
+            fixture.error("src/project/main.rs"),
+            PathError::NotFound { .. }
+        ));
+        // The checks on the text still apply.
+        assert!(matches!(
+            fixture.error("project/../outside/secret.txt"),
+            PathError::Outside { .. }
+        ));
+    }
+
+    #[test]
+    fn an_entry_named_like_the_project_wins_over_the_name() {
+        let scratch = TempDir::new().unwrap();
+        let project = scratch.path().join("app");
+        fs::create_dir_all(project.join("app")).unwrap();
+        fs::write(project.join("README.md"), "readme").unwrap();
+        fs::write(project.join("app").join("main.rs"), "fn main() {}").unwrap();
+        let root = ProjectRoot::new(&project).unwrap();
+
+        assert_eq!(
+            root.resolve("app/main.rs").unwrap().relative(),
+            "app/main.rs"
+        );
+        assert_eq!(root.resolve("app").unwrap().relative(), "app");
+        assert!(matches!(
+            root.resolve("app/README.md"),
+            Err(PathError::NotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn a_link_named_like_the_project_wins_over_the_name() {
+        let fixture = Fixture::new();
+        link_directory(
+            &fixture.project().join("src"),
+            &fixture.project().join("project"),
+        )
+        .unwrap();
+
+        assert_eq!(fixture.relative("project/main.rs"), "src/main.rs");
+        assert!(matches!(
+            fixture.error("project/README.md"),
+            PathError::NotFound { .. }
+        ));
     }
 
     #[test]

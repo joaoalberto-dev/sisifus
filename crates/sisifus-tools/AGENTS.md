@@ -67,5 +67,6 @@ That is all: no binary, no policy and no document changes. A tool of a level tha
 examples, invalid and extra arguments, the size of its output and its permission. For tools that
 read the project it also tries escapes (`..`, absolute paths, links out, `.env`, ignored files),
 runs them on the whole root, and checks that a dropped call leaves no work running; none may
-reveal a canary of `fixture.rs`. A tool's own tests cover only its behavior, on the fixture. Test
+reveal a canary of `fixture.rs`. It also checks that a path that starts with the name of the
+project, `project/` in the fixture, gives the same result as without it. A tool's own tests cover only its behavior, on the fixture. Test
 the policy with names that almost match.
