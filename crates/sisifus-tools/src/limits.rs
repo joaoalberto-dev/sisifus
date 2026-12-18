@@ -1,18 +1,32 @@
 //! The limits every tool keeps to. They are fixed in code, not configuration: the binaries
 //! never change them, and tests use smaller ones.
 
-/// Sizes and times that bound what a tool returns.
+/// Sizes that bound what a tool reads and returns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Limits {
     /// The largest result a tool may return, in bytes. About 8,000 tokens at the default,
-    /// so that one result cannot fill the context window of a model.
+    /// so that one result cannot fill the context window of a model. The adapter cuts
+    /// anything longer, as a last guard.
     pub(crate) max_output_bytes: usize,
+    /// Where `Output` stops adding lines, in bytes, leaving the rest of `max_output_bytes`
+    /// for the final note.
+    pub(crate) output_bytes: usize,
+    /// The most lines `read_file` returns in one call.
+    pub(crate) read_lines: u32,
+    /// The longest line returned, in characters. Longer ones are cut, with a note.
+    pub(crate) line_chars: usize,
+    /// How much of a file is read to decide whether it is binary.
+    pub(crate) binary_probe_bytes: usize,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
             max_output_bytes: 32 * 1024,
+            output_bytes: 28 * 1024,
+            read_lines: 2000,
+            line_chars: 2000,
+            binary_probe_bytes: 8 * 1024,
         }
     }
 }

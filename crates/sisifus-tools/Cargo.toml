@@ -12,11 +12,17 @@ workspace = true
 
 [dependencies]
 futures.workspace = true
+ignore.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sisifus-core.workspace = true
+sisifus-platform.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+tokio-util.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+sisifus-platform = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true

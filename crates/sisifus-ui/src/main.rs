@@ -47,6 +47,7 @@ fn main() -> anyhow::Result<()> {
     let engine = engine::start(
         &runtime,
         sessions,
+        app_dirs.to_vec(),
         move || Ok(sisifus_config::load(&directories)?.connect(&Selection::default())?),
         move || open_project(&directory?, &app_dirs),
     );

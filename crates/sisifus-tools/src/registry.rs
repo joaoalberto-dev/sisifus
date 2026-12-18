@@ -48,6 +48,10 @@ impl ToolRegistry {
         if !is_valid_name(T::NAME) {
             return Err(ToolboxError::InvalidName(T::NAME.into()));
         }
+        // A tool that could only fail is not offered to the model.
+        if T::ACCESS == Access::ReadProject && !self.context.has_project() {
+            return Ok(());
+        }
         let tool = Registered::new(tool, Arc::clone(&self.context));
         let schema = tool.spec().input_schema;
         if schema.get("type").and_then(serde_json::Value::as_str) != Some("object") {
@@ -68,6 +72,11 @@ impl ToolRegistry {
             },
         );
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn context(&self) -> &ToolContext {
+        &self.context
     }
 
     pub(crate) fn entries(&self) -> impl Iterator<Item = (&str, &Entry)> {

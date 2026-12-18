@@ -64,10 +64,12 @@ impl EngineHandle {
 /// Starts the engine on `runtime`. Returns at once.
 ///
 /// `connect` chooses the provider, and `open_project` the project root, or says why there is
-/// none. Both may read files: they run on a thread of their own.
+/// none. Both may read files: they run on a thread of their own. No tool reads inside
+/// `protected`, the directories of Sisifus.
 pub(crate) fn start(
     runtime: &Runtime,
     sessions: PathBuf,
+    protected: Vec<PathBuf>,
     connect: impl FnOnce() -> anyhow::Result<Connection> + Send + 'static,
     open_project: impl FnOnce() -> Result<ProjectRoot, String> + Send + 'static,
 ) -> Engine {
@@ -82,6 +84,7 @@ pub(crate) fn start(
     runtime.spawn(async move {
         let result = run(
             sessions,
+            protected,
             connect,
             open_project,
             turn_requests,
@@ -107,6 +110,7 @@ pub(crate) fn start(
 
 async fn run(
     sessions: PathBuf,
+    protected: Vec<PathBuf>,
     connect: impl FnOnce() -> anyhow::Result<Connection> + Send + 'static,
     open_project: impl FnOnce() -> Result<ProjectRoot, String> + Send + 'static,
     mut turns: mpsc::UnboundedReceiver<TurnRequest>,
@@ -125,16 +129,16 @@ async fn run(
         model,
     } = connection?;
     // A refused root is no reason to stop: the session goes on without file tools.
-    let project = project.map(|root| root.as_str().to_owned());
     match &project {
-        Ok(root) => tracing::info!(root, "project root"),
+        Ok(root) => tracing::info!(root = root.as_str(), "project root"),
         Err(reason) => tracing::warn!(reason, "no project root"),
     }
-
-    let log = SessionLog::create(&sessions, project.as_deref().ok())?;
+    let log = SessionLog::create(&sessions, project.as_ref().ok().map(ProjectRoot::as_str))?;
+    let environment = ToolEnvironment::new(project.as_ref().ok().cloned(), protected);
+    let project = project.map(|root| root.as_str().to_owned());
     tracing::info!(provider_id, model, path = %log.path().display(), "session started");
 
-    let toolbox = sisifus_tools::toolbox(ToolEnvironment::default())?;
+    let toolbox = sisifus_tools::toolbox(environment)?;
     let mut session = Session::new(log.id().clone(), provider, toolbox.tools, toolbox.policy);
 
     // Fails only if the window is gone, and then the loop below ends too.
@@ -197,7 +201,13 @@ mod tests {
         let root = ProjectRoot::new(project.path()).unwrap();
         let expected_root = root.as_str().to_owned();
         let runtime = Runtime::new().unwrap();
-        let mut engine = start(&runtime, directory.path().into(), connect, move || Ok(root));
+        let mut engine = start(
+            &runtime,
+            directory.path().into(),
+            Vec::new(),
+            connect,
+            move || Ok(root),
+        );
 
         runtime.block_on(async {
             assert!(matches!(
@@ -235,7 +245,13 @@ mod tests {
     fn a_refused_root_still_opens_a_session_without_a_project() {
         let directory = TempDir::new().unwrap();
         let runtime = Runtime::new().unwrap();
-        let mut engine = start(&runtime, directory.path().into(), connect, no_project);
+        let mut engine = start(
+            &runtime,
+            directory.path().into(),
+            Vec::new(),
+            connect,
+            no_project,
+        );
 
         runtime.block_on(async {
             assert!(matches!(
@@ -263,6 +279,7 @@ mod tests {
         let mut engine = start(
             &runtime,
             sessions.clone(),
+            Vec::new(),
             || anyhow::bail!("no model"),
             no_project,
         );
@@ -287,6 +304,7 @@ mod tests {
         let engine = start(
             &runtime,
             directory.path().into(),
+            Vec::new(),
             move || {
                 // Ends when the test does.
                 let _ = blocked.recv();

@@ -9,23 +9,56 @@ mod adapter;
 #[cfg(test)]
 mod conformance;
 mod contract;
+mod files;
+#[cfg(test)]
+mod fixture;
 mod limits;
 mod policy;
 mod registry;
 mod tools;
 
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use sisifus_core::{PermissionPolicy, ToolSet};
+use sisifus_platform::ProjectRoot;
 
 pub use policy::DenyAll;
 
-use crate::{contract::ToolContext, limits::Limits, policy::AccessPolicy, registry::ToolRegistry};
+use crate::{
+    contract::ToolContext, files::ProjectFiles, limits::Limits, policy::AccessPolicy,
+    registry::ToolRegistry,
+};
 
 /// What the binary knows and the tools need.
-#[derive(Debug, Default)]
+///
+/// The default has no project: the tools that read files are then not registered.
+#[derive(Debug)]
 pub struct ToolEnvironment {
+    project: Option<ProjectRoot>,
+    protected: Vec<PathBuf>,
+    /// Whether the user's global Git ignore file applies. Off only in tests.
+    global_ignore: bool,
     limits: Limits,
+}
+
+impl ToolEnvironment {
+    /// `project` is `None` when no root was chosen or it was refused. `protected` lists the
+    /// directories of Sisifus itself, its configuration and its data: no tool reads inside
+    /// them, even if a project would contain them.
+    pub fn new(project: Option<ProjectRoot>, protected: Vec<PathBuf>) -> Self {
+        Self {
+            project,
+            protected,
+            global_ignore: true,
+            limits: Limits::default(),
+        }
+    }
+}
+
+impl Default for ToolEnvironment {
+    fn default() -> Self {
+        Self::new(None, Vec::new())
+    }
 }
 
 /// The tools of a session and the policy that guards them, built together so that they
@@ -76,7 +109,15 @@ pub fn toolbox(environment: ToolEnvironment) -> Result<Toolbox, ToolboxError> {
 }
 
 fn registry(environment: ToolEnvironment) -> Result<ToolRegistry, ToolboxError> {
-    let mut registry = ToolRegistry::new(ToolContext::new(environment.limits));
+    let files = environment.project.map(|root| {
+        ProjectFiles::new(
+            root,
+            &environment.protected,
+            environment.global_ignore,
+            environment.limits.clone(),
+        )
+    });
+    let mut registry = ToolRegistry::new(ToolContext::new(environment.limits, files));
     tools::register_all(&mut registry)?;
     Ok(registry)
 }

@@ -1,24 +1,22 @@
 //! What a built-in tool declares and what it receives. See `AGENTS.md` of this crate and
 //! `docs/adr/0012-tool-contract.md`.
 
-pub(crate) use sisifus_core::ToolError;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
-use crate::limits::Limits;
+pub(crate) use sisifus_core::ToolError;
+use tokio_util::sync::CancellationToken;
+
+use crate::{files::ProjectFiles, limits::Limits};
 
 /// What a tool can reach. The policy grants access levels, not names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Access {
     /// Computes from its arguments only, such as `echo`.
     Pure,
-    /// Reads files inside the project root.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no tool reads the project yet; the policy tests use this level to prove \
-                      that a level outside `GRANTED` is denied"
-        )
-    )]
+    /// Reads files inside the project root, through `ProjectFiles`.
     ReadProject,
 }
 
@@ -50,15 +48,71 @@ pub(crate) trait BuiltinTool: Send + Sync + 'static {
 #[derive(Debug, Default)]
 pub(crate) struct ToolContext {
     limits: Limits,
+    files: Option<Arc<ProjectFiles>>,
+    /// Blocking work that has not ended yet. Tests wait for it to reach zero.
+    running: Arc<AtomicUsize>,
 }
 
 impl ToolContext {
-    pub(crate) fn new(limits: Limits) -> Self {
-        Self { limits }
+    pub(crate) fn new(limits: Limits, files: Option<ProjectFiles>) -> Self {
+        Self {
+            limits,
+            files: files.map(Arc::new),
+            running: Arc::default(),
+        }
     }
 
     /// The limits every tool keeps to. Tests build a context with smaller ones.
     pub(crate) fn limits(&self) -> &Limits {
         &self.limits
+    }
+
+    /// Whether the session has a project root. Without one, tools that read the project are
+    /// not registered.
+    pub(crate) fn has_project(&self) -> bool {
+        self.files.is_some()
+    }
+
+    /// Runs `work` on tokio's blocking pool, with the files of the project and a token that
+    /// is cancelled when the returned future is dropped, as the turn loop does when a turn
+    /// is cancelled. The work checks the token and stops at its next check.
+    pub(crate) async fn blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&ProjectFiles, &CancellationToken) -> Result<T, ToolError> + Send + 'static,
+    ) -> Result<T, ToolError> {
+        let files = self
+            .files
+            .clone()
+            .ok_or_else(|| ToolError::ExecutionFailed("this session has no project".into()))?;
+        let cancel = CancellationToken::new();
+        let _cancel_on_drop = cancel.clone().drop_guard();
+        let running = Running::start(&self.running);
+        let task = tokio::task::spawn_blocking(move || {
+            let _running = running;
+            work(&files, &cancel)
+        });
+        task.await
+            .map_err(|_| ToolError::ExecutionFailed("the tool stopped unexpectedly".into()))?
+    }
+
+    #[cfg(test)]
+    pub(crate) fn running(&self) -> usize {
+        self.running.load(Ordering::SeqCst)
+    }
+}
+
+/// Counts one piece of blocking work until it is dropped.
+struct Running(Arc<AtomicUsize>);
+
+impl Running {
+    fn start(counter: &Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(counter))
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }

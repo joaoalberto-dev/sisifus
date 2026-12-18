@@ -1,0 +1,641 @@
+//! The only way tools reach the disk. Everything every read tool needs is applied here, once:
+//! the limit of the project root, sensitive files, ignored files, limits and cancellation.
+//! See `docs/adr/0013-project-root.md`.
+
+#![expect(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "this module is the one place in the crate that may reach the disk"
+)]
+
+use std::{
+    fs::{self, File},
+    io::{self, BufRead, BufReader, Read},
+    path::{Path, PathBuf},
+};
+
+use ignore::WalkBuilder;
+use sisifus_platform::{PathError, ProjectPath, ProjectRoot};
+use tokio_util::sync::CancellationToken;
+
+use crate::{contract::ToolError, limits::Limits};
+
+/// How often long loops check for cancellation, in lines.
+const CANCEL_CHECK_LINES: u32 = 1000;
+
+/// Why a file cannot be used. Each message is written for the model, and names the path only
+/// as it is inside the project.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum FileError {
+    #[error(transparent)]
+    Path(#[from] PathError),
+    #[error("{path:?} is protected: {reason}")]
+    Protected { path: String, reason: &'static str },
+    #[error("{path:?} is ignored by .gitignore, so tools do not read it")]
+    Ignored { path: String },
+    #[error("{path:?} is a directory. Use list_directory.")]
+    Directory { path: String },
+    #[error("{path:?} is not a regular file")]
+    NotAFile { path: String },
+    #[error("{path:?} looks binary and cannot be read as text")]
+    Binary { path: String },
+    #[error("could not read {path:?}: {source}")]
+    Io { path: String, source: io::Error },
+    #[error("the call was cancelled")]
+    Cancelled,
+}
+
+impl From<FileError> for ToolError {
+    fn from(error: FileError) -> Self {
+        ToolError::ExecutionFailed(error.to_string())
+    }
+}
+
+/// The files of one project, as tools may see them.
+#[derive(Debug)]
+pub(crate) struct ProjectFiles {
+    root: ProjectRoot,
+    /// The directories of Sisifus, canonical when they exist.
+    protected: Vec<PathBuf>,
+    /// Whether the user's global Git ignore file applies. Off in tests, so that they do not
+    /// depend on the machine.
+    global_ignore: bool,
+    limits: Limits,
+}
+
+impl ProjectFiles {
+    pub(crate) fn new(
+        root: ProjectRoot,
+        protected: &[PathBuf],
+        global_ignore: bool,
+        limits: Limits,
+    ) -> Self {
+        let protected = protected
+            .iter()
+            .map(|path| fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
+            .collect();
+        Self {
+            root,
+            protected,
+            global_ignore,
+            limits,
+        }
+    }
+
+    /// Resolves a path that the model wrote, and refuses it if it is sensitive or ignored.
+    /// The checks run in a fixed order, and the first refusal gives the message: the limit
+    /// of the root, the sensitive list, the ignore rules.
+    pub(crate) fn resolve(&self, requested: &str) -> Result<ProjectPath, FileError> {
+        let path = self.root.resolve(requested)?;
+        self.check_sensitive(&path)?;
+        if !self.is_visible(&path) {
+            return Err(FileError::Ignored {
+                path: path.relative().to_owned(),
+            });
+        }
+        Ok(path)
+    }
+
+    /// Opens a text file that the model asked for.
+    pub(crate) fn open_text(
+        &self,
+        requested: &str,
+        cancel: &CancellationToken,
+    ) -> Result<TextFile, FileError> {
+        let path = self.resolve(requested)?;
+        check(cancel)?;
+        let shown = || path.relative().to_owned();
+        let io_error = |source| FileError::Io {
+            path: shown(),
+            source,
+        };
+        let metadata = fs::metadata(path.path()).map_err(io_error)?;
+        if metadata.is_dir() {
+            return Err(FileError::Directory { path: shown() });
+        }
+        // Opening a named pipe or a device could block for ever.
+        if !metadata.is_file() {
+            return Err(FileError::NotAFile { path: shown() });
+        }
+        let mut file = File::open(path.path()).map_err(io_error)?;
+        let mut probe = Vec::new();
+        (&mut file)
+            .take(self.limits.binary_probe_bytes as u64)
+            .read_to_end(&mut probe)
+            .map_err(io_error)?;
+        if probe.contains(&0) {
+            return Err(FileError::Binary { path: shown() });
+        }
+        let reader = BufReader::new(io::Cursor::new(probe).chain(file));
+        Ok(TextFile {
+            path: shown(),
+            reader,
+            line_chars: self.limits.line_chars,
+            lines_read: 0,
+            invalid_utf8: false,
+            buffer: Vec::new(),
+        })
+    }
+
+    fn check_sensitive(&self, path: &ProjectPath) -> Result<(), FileError> {
+        let protected = |reason| FileError::Protected {
+            path: path.relative().to_owned(),
+            reason,
+        };
+        if self
+            .protected
+            .iter()
+            .any(|dir| path.path().starts_with(dir))
+        {
+            return Err(protected("it belongs to Sisifus"));
+        }
+        match sensitive_reason(path.relative()) {
+            Some(reason) => Err(protected(reason)),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether the ignore rules let a walk reach `path`. The walk is restricted to the
+    /// ancestors of `path`, so it reads one directory per level. All precedence between
+    /// rules stays inside `ignore`, and the names it compares are the names on disk.
+    fn is_visible(&self, path: &ProjectPath) -> bool {
+        let target = path.path().to_path_buf();
+        if target == self.root.path() {
+            return true;
+        }
+        let ancestors = target.clone();
+        self.walker(self.root.path())
+            .filter_entry(move |entry| ancestors.starts_with(entry.path()))
+            .build()
+            .filter_map(Result::ok)
+            .any(|entry| entry.path() == target)
+    }
+
+    /// The walker that applies the ignore rules, configured in one place.
+    pub(crate) fn walker(&self, start: &Path) -> WalkBuilder {
+        let mut walker = WalkBuilder::new(start);
+        walker
+            .hidden(false)
+            .parents(true)
+            .ignore(true)
+            .git_ignore(true)
+            .git_exclude(true)
+            .git_global(self.global_ignore)
+            .require_git(false)
+            .follow_links(false)
+            .sort_by_file_name(Ord::cmp);
+        walker
+    }
+}
+
+/// Returns an error if the call was cancelled.
+pub(crate) fn check(cancel: &CancellationToken) -> Result<(), FileError> {
+    if cancel.is_cancelled() {
+        Err(FileError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+/// Why a path is sensitive, if it is. `relative` uses `/`. Matching ignores ASCII case on
+/// every system and applies at any depth.
+fn sensitive_reason(relative: &str) -> Option<&'static str> {
+    const KEYS: &str = "it may contain keys or passwords";
+    const DIRECTORIES: [&str; 7] = [
+        ".git", ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker",
+    ];
+    const NAMES: [&str; 11] = [
+        "credentials.json",
+        ".env",
+        ".envrc",
+        ".git-credentials",
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+        ".pgpass",
+        ".htpasswd",
+        ".vault-token",
+        ".terraformrc",
+    ];
+    const EXTENSIONS: [&str; 8] = [
+        "pem", "key", "p12", "pfx", "jks", "keystore", "kdbx", "tfvars",
+    ];
+    const SSH_KEYS: [&str; 4] = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+
+    let lower = relative.to_ascii_lowercase();
+    let names: Vec<&str> = lower.split('/').filter(|name| !name.is_empty()).collect();
+    let (Some(last), directories) = names
+        .split_last()
+        .map_or((None, &[][..]), |(last, rest)| (Some(*last), rest))
+    else {
+        return None;
+    };
+
+    // `.docker/` is sensitive only for its `config.json`.
+    let sensitive_directory = |name: &&str| DIRECTORIES.contains(name) && *name != ".docker";
+    if directories.iter().any(sensitive_directory) || sensitive_directory(&last) {
+        return Some(KEYS);
+    }
+    if directories.last() == Some(&".docker") && last == "config.json" {
+        return Some(KEYS);
+    }
+    if NAMES.contains(&last) || last.starts_with(".env.") {
+        return Some(KEYS);
+    }
+    if last
+        .rsplit_once('.')
+        .is_some_and(|(stem, extension)| !stem.is_empty() && EXTENSIONS.contains(&extension))
+    {
+        return Some(KEYS);
+    }
+    if SSH_KEYS.iter().any(|key| last.starts_with(key)) && !last.ends_with(".pub") {
+        return Some(KEYS);
+    }
+    None
+}
+
+/// A text file open for reading, line by line.
+pub(crate) struct TextFile {
+    path: String,
+    reader: BufReader<io::Chain<io::Cursor<Vec<u8>>, File>>,
+    line_chars: usize,
+    lines_read: u32,
+    invalid_utf8: bool,
+    buffer: Vec<u8>,
+}
+
+/// One line of a text file.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Line {
+    /// Numbered from 1.
+    pub(crate) number: u32,
+    /// Without its line ending, and cut at the limit with a note.
+    pub(crate) text: String,
+}
+
+impl TextFile {
+    /// The next line, or `None` at the end. Never holds more than a few times the longest
+    /// line allowed in memory, however long the line on disk.
+    pub(crate) fn next_line(
+        &mut self,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Line>, FileError> {
+        if self.lines_read.is_multiple_of(CANCEL_CHECK_LINES) {
+            check(cancel)?;
+        }
+        // Four bytes per character is the most UTF-8 needs.
+        let keep = self.line_chars.saturating_mul(4).saturating_add(4);
+        self.buffer.clear();
+        let mut seen_any = false;
+        let mut overflowed = false;
+        loop {
+            let available = self.reader.fill_buf().map_err(|source| FileError::Io {
+                path: self.path.clone(),
+                source,
+            })?;
+            if available.is_empty() {
+                break;
+            }
+            seen_any = true;
+            let (chunk, found_end) = match available.iter().position(|&byte| byte == b'\n') {
+                Some(end) => (&available[..=end], true),
+                None => (available, false),
+            };
+            let room = keep.saturating_sub(self.buffer.len());
+            if chunk.len() > room {
+                overflowed = true;
+            }
+            self.buffer
+                .extend_from_slice(&chunk[..chunk.len().min(room)]);
+            let consumed = chunk.len();
+            self.reader.consume(consumed);
+            if found_end {
+                break;
+            }
+        }
+        if !seen_any {
+            return Ok(None);
+        }
+        self.lines_read = self.lines_read.saturating_add(1);
+
+        let mut bytes = &self.buffer[..];
+        if !overflowed {
+            bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+            bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
+        }
+        if self.lines_read == 1 {
+            bytes = bytes.strip_prefix("\u{feff}".as_bytes()).unwrap_or(bytes);
+        }
+        // A line cut in the middle of a character is not invalid UTF-8: drop the piece.
+        if overflowed
+            && let Err(error) = std::str::from_utf8(bytes)
+            && error.error_len().is_none()
+        {
+            bytes = &bytes[..error.valid_up_to()];
+        }
+        let text = String::from_utf8_lossy(bytes);
+        if matches!(text, std::borrow::Cow::Owned(_)) {
+            self.invalid_utf8 = true;
+        }
+        let mut text: String = text.into_owned();
+        let too_long = overflowed || text.chars().count() > self.line_chars;
+        if too_long {
+            text = text.chars().take(self.line_chars).collect();
+            text.push_str(&format!("… (line cut at {} characters)", self.line_chars));
+        }
+        Ok(Some(Line {
+            number: self.lines_read,
+            text,
+        }))
+    }
+
+    /// How many lines were read so far.
+    pub(crate) fn lines_read(&self) -> u32 {
+        self.lines_read
+    }
+
+    /// Whether a line read so far had bytes that are not valid UTF-8.
+    pub(crate) fn invalid_utf8(&self) -> bool {
+        self.invalid_utf8
+    }
+
+    /// The path inside the project, as shown to the model.
+    pub(crate) fn path(&self) -> &str {
+        &self.path
+    }
+}
+
+/// A result, built line by line within a byte budget, that ends with the note telling the
+/// model what was left out and how to get it.
+pub(crate) struct Output {
+    text: String,
+    budget: usize,
+}
+
+impl Output {
+    pub(crate) fn new(limits: &Limits) -> Self {
+        Self {
+            text: String::new(),
+            budget: limits.output_bytes,
+        }
+    }
+
+    /// Adds a line. Returns `false`, and adds nothing, when the line would not fit: the
+    /// caller then stops, so that the final note describes the last line returned.
+    pub(crate) fn push(&mut self, line: &str) -> bool {
+        let separator = usize::from(!self.text.is_empty());
+        if self.text.len() + separator + line.len() > self.budget {
+            return false;
+        }
+        if separator == 1 {
+            self.text.push('\n');
+        }
+        self.text.push_str(line);
+        true
+    }
+
+    /// Ends the result with the notes, each on its own line.
+    pub(crate) fn finish(mut self, notes: &[String]) -> String {
+        for note in notes {
+            if !self.text.is_empty() {
+                self.text.push('\n');
+            }
+            self.text.push_str(note);
+        }
+        self.text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sisifus_platform::link_file;
+
+    use super::*;
+    use crate::fixture::Fixture;
+
+    fn files(fixture: &Fixture) -> ProjectFiles {
+        let environment = fixture.environment(Limits::default()).unwrap();
+        ProjectFiles::new(
+            environment.project.unwrap(),
+            &environment.protected,
+            false,
+            Limits::default(),
+        )
+    }
+
+    fn refusal(files: &ProjectFiles, path: &str) -> String {
+        match files.resolve(path) {
+            Ok(resolved) => panic!("{path} resolved to {}", resolved.relative()),
+            Err(error) => error.to_string(),
+        }
+    }
+
+    #[test]
+    fn sensitive_files_are_refused_through_links_and_in_any_case() {
+        let fixture = Fixture::new().unwrap();
+        fixture.write("sub/.env", b"KEY=1").unwrap();
+        // A file whose name on disk is in capitals; a separate directory, so that this works on
+        // file systems that ignore case too.
+        fixture.write("upper/.ENV", b"KEY=1").unwrap();
+        link_file(
+            &fixture.project().join(".env"),
+            &fixture.project().join("settings.txt"),
+        )
+        .unwrap();
+        let files = files(&fixture);
+        for path in [
+            ".env",
+            "upper/.ENV",
+            "sub/.env",
+            "settings.txt",
+            ".git/config",
+            "credentials.json",
+        ] {
+            assert!(refusal(&files, path).contains("is protected"), "{path}");
+        }
+        // The message names the file as it is on disk, not the link.
+        assert_eq!(
+            refusal(&files, "settings.txt"),
+            r#"".env" is protected: it may contain keys or passwords"#
+        );
+    }
+
+    #[test]
+    fn the_directories_of_sisifus_are_refused() {
+        let fixture = Fixture::new().unwrap();
+        fixture.write("app-data/config.toml", b"x").unwrap();
+        let files = files(&fixture);
+        assert_eq!(
+            refusal(&files, "app-data/config.toml"),
+            r#""app-data/config.toml" is protected: it belongs to Sisifus"#
+        );
+    }
+
+    #[test]
+    fn every_source_of_ignore_rules_applies() {
+        let fixture = Fixture::new().unwrap();
+        fixture
+            .write("deep/.gitignore", b"generated/\n*.tmp\n!keep.tmp\n")
+            .unwrap();
+        fixture.write("deep/generated/out.rs", b"x").unwrap();
+        fixture.write("deep/scratch.tmp", b"x").unwrap();
+        fixture.write("deep/keep.tmp", b"x").unwrap();
+        fixture.write(".ignore", b"notes.md\n").unwrap();
+        fixture.write("notes.md", b"x").unwrap();
+        fixture.write(".git/info/exclude", b"private/\n").unwrap();
+        fixture.write("private/plan.md", b"x").unwrap();
+        let files = files(&fixture);
+
+        for path in [
+            "local/secret.txt",
+            "deep/generated/out.rs",
+            "deep/scratch.tmp",
+            "notes.md",
+            "private/plan.md",
+            "link-ignored/secret.txt",
+        ] {
+            let message = refusal(&files, path);
+            assert!(
+                message.contains("is ignored") || message.contains("outside"),
+                "{path}: {message}"
+            );
+        }
+        assert!(files.resolve("deep/keep.tmp").is_ok());
+        assert!(files.resolve("src/main.rs").is_ok());
+        assert!(files.resolve("").is_ok());
+    }
+
+    #[test]
+    fn gitignore_applies_without_git() {
+        let fixture = Fixture::new().unwrap();
+        let files = files(&fixture);
+        fixture.write("no-git/.gitignore", b"out/\n").unwrap();
+        fixture.write("no-git/out/x.txt", b"x").unwrap();
+        assert!(refusal(&files, "no-git/out/x.txt").contains("is ignored"));
+    }
+
+    #[test]
+    fn a_walk_shows_a_file_exactly_when_it_can_be_read() {
+        let fixture = Fixture::new().unwrap();
+        fixture.write("deep/.gitignore", b"*.tmp\n").unwrap();
+        fixture.write("deep/scratch.tmp", b"x").unwrap();
+        fixture.write("deep/kept.rs", b"x").unwrap();
+        let files = files(&fixture);
+        let root = files.root.path().to_path_buf();
+
+        let walked: Vec<String> = files
+            .walker(&root)
+            .build()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+            .filter_map(|entry| {
+                let relative = entry.path().strip_prefix(&root).ok()?;
+                Some(relative.to_str()?.replace('\\', "/"))
+            })
+            .filter(|path| sensitive_reason(path).is_none())
+            .collect();
+        for path in &walked {
+            assert!(files.resolve(path).is_ok(), "walked but refused: {path}");
+        }
+        for path in ["deep/scratch.tmp", "local/secret.txt", ".env"] {
+            assert!(!walked.contains(&path.to_owned()), "{path}");
+            assert!(files.resolve(path).is_err(), "{path}");
+        }
+        assert!(walked.contains(&"deep/kept.rs".to_owned()));
+    }
+
+    #[test]
+    fn a_cancelled_read_stops() {
+        let fixture = Fixture::new().unwrap();
+        let files = files(&fixture);
+        let cancel = CancellationToken::new();
+        let mut file = files.open_text("long.txt", &cancel).unwrap();
+        cancel.cancel();
+        let mut read = 0;
+        let stopped = loop {
+            match file.next_line(&cancel) {
+                Ok(Some(_)) => read += 1,
+                Ok(None) => break false,
+                Err(FileError::Cancelled) => break true,
+                Err(error) => panic!("{error}"),
+            }
+        };
+        assert!(stopped);
+        assert!(read < CANCEL_CHECK_LINES as usize, "{read}");
+    }
+
+    #[test]
+    fn sensitive_names_at_any_depth_and_in_any_case() {
+        for path in [
+            ".env",
+            "sub/.env",
+            ".ENV",
+            ".env.local",
+            ".env.example",
+            ".envrc",
+            "credentials.json",
+            "a/b/Credentials.JSON",
+            ".git",
+            ".git/config",
+            "vendor/x/.git/config",
+            ".git-credentials",
+            ".ssh/id_ed25519",
+            ".aws/credentials",
+            ".kube/config",
+            ".docker/config.json",
+            ".netrc",
+            ".npmrc",
+            ".pypirc",
+            ".pgpass",
+            ".htpasswd",
+            ".vault-token",
+            ".terraformrc",
+            "terraform.tfvars",
+            "prod.tfvars",
+            "id_rsa",
+            "keys/id_ed25519_work",
+            "server.pem",
+            "tls/server.KEY",
+            "store.p12",
+            "store.pfx",
+            "app.jks",
+            "app.keystore",
+            "passwords.kdbx",
+        ] {
+            assert!(sensitive_reason(path).is_some(), "{path}");
+        }
+        for path in [
+            "",
+            "README.md",
+            "src/env.rs",
+            "environment.md",
+            ".github/workflows/ci.yml",
+            ".gitignore",
+            ".docker/Dockerfile",
+            "id_rsa.pub",
+            "keys/id_ed25519.pub",
+            "key",
+            "keyboard.rs",
+            ".key",
+            "docs/credentials.md",
+        ] {
+            assert!(sensitive_reason(path).is_none(), "{path}");
+        }
+    }
+
+    #[test]
+    fn output_keeps_to_its_budget_and_ends_with_notes() {
+        let limits = Limits {
+            output_bytes: 10,
+            ..Limits::default()
+        };
+        let mut output = Output::new(&limits);
+        assert!(output.push("12345"));
+        assert!(output.push("1234"));
+        assert!(!output.push("1"));
+        assert_eq!(output.finish(&["(more)".into()]), "12345\n1234\n(more)");
+
+        let output = Output::new(&limits);
+        assert_eq!(output.finish(&["(empty file)".into()]), "(empty file)");
+    }
+}
