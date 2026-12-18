@@ -1,0 +1,23 @@
+---
+source: crates/sisifus-tools/src/conformance.rs
+expression: "serde_json::to_string_pretty(&specs).unwrap()"
+---
+[
+  {
+    "description": "Returns the given text unchanged.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "description": "The text to return.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "name": "echo"
+  }
+]

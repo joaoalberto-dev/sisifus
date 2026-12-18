@@ -124,7 +124,12 @@ they start. Nothing reopens an old one yet.
 ## Tool security
 
 Every call goes through a `PermissionPolicy`, and the default policy denies everything
-([ADR 0005](docs/adr/0005-tool-permissions.md)). Both binaries allow only `echo`.
+([ADR 0005](docs/adr/0005-tool-permissions.md)). Both binaries get their tools and their policy
+from one call, `sisifus_tools::toolbox`, and name no tool. Each tool declares an access level, and
+the policy allows a call only if that level is granted: today only `Pure`, the level of tools that
+compute from their arguments, such as `echo` ([ADR 0012](docs/adr/0012-tool-contract.md)). A clippy
+configuration keeps the code of `sisifus-tools` from reaching the disk, processes or the network on
+its own.
 
 ## Logging
 

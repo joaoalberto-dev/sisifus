@@ -17,7 +17,7 @@ use sisifus_config::{Directories, Selection};
 use sisifus_core::{EventSink, Provider, Session, SessionEvent, SinkError, TurnOutcome};
 use sisifus_platform::AppDirs;
 use sisifus_store::SessionLog;
-use sisifus_tools::{AllowList, Echo, ToolRegistry};
+use sisifus_tools::ToolEnvironment;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
@@ -126,14 +126,8 @@ async fn run(
     cancel: &CancellationToken,
 ) -> anyhow::Result<(TurnOutcome, SessionLog)> {
     let log = SessionLog::create(sessions).context("could not create the session log")?;
-    let mut tools = ToolRegistry::default();
-    tools.register(Echo)?;
-    let mut session = Session::new(
-        log.id().clone(),
-        provider,
-        Arc::new(tools),
-        Arc::new(AllowList::new([Echo::NAME])),
-    );
+    let toolbox = sisifus_tools::toolbox(ToolEnvironment::default())?;
+    let mut session = Session::new(log.id().clone(), provider, toolbox.tools, toolbox.policy);
 
     let mut sink = LoggingSink(log);
     let outcome = session.run_turn(message, cancel, &mut sink).await?;

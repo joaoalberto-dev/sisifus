@@ -17,7 +17,8 @@ program has to limit what its requests can do.
   other way to run a tool from a session.
 - **Deny is the default.** `DenyAll` is the policy to use when nothing was configured.
   `AllowList` allows the exact names it was given. Registering a tool makes it visible to the
-  model and grants nothing.
+  model and grants nothing. (Correction: `AllowList` was replaced by grants per access level,
+  in [ADR 0012](0012-tool-contract.md). The rest of this record stands.)
 - **Names are unique.** The registry rejects a second tool with a known name, which would
   otherwise inherit the permissions of the first.
 - **Decisions are recorded.** The request, the decision and the result are separate events in

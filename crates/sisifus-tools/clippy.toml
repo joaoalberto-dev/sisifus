@@ -1,0 +1,84 @@
+# Tools reach the disk only through the code this crate gives them, and never processes or the
+# network. These lists make clippy, which `cargo xtask ci` runs with `-D warnings`, fail on any
+# other way. See docs/adr/0012-tool-contract.md.
+#
+# Clippy matches only the exact paths listed here, so a function missing from the lists passes.
+# Review them when a dependency of this crate changes. `allow-invalid` marks paths of crates
+# that this crate does not use yet: without it, clippy rejects a path it cannot resolve.
+
+# A clippy.toml in a crate replaces the root one instead of adding to it, so these repeat the
+# root file.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+
+disallowed-types = [
+    { path = "std::fs::File", reason = "tools reach the disk only through the files of the project" },
+    { path = "std::fs::OpenOptions", reason = "tools reach the disk only through the files of the project" },
+    { path = "std::fs::ReadDir", reason = "tools reach the disk only through the files of the project" },
+    { path = "std::fs::DirEntry", reason = "tools reach the disk only through the files of the project" },
+    { path = "std::fs::DirBuilder", reason = "tools do not write" },
+    { path = "std::process::Command", reason = "tools do not run processes" },
+    { path = "std::net::TcpStream", reason = "tools do not use the network" },
+    { path = "std::net::TcpListener", reason = "tools do not use the network" },
+    { path = "std::net::UdpSocket", reason = "tools do not use the network" },
+    { path = "tokio::fs::File", reason = "tools reach the disk only through the files of the project", allow-invalid = true },
+    { path = "tokio::fs::OpenOptions", reason = "tools reach the disk only through the files of the project", allow-invalid = true },
+    { path = "tokio::fs::ReadDir", reason = "tools reach the disk only through the files of the project", allow-invalid = true },
+    { path = "tokio::process::Command", reason = "tools do not run processes", allow-invalid = true },
+    { path = "tokio::net::TcpStream", reason = "tools do not use the network", allow-invalid = true },
+    { path = "tokio::net::TcpListener", reason = "tools do not use the network", allow-invalid = true },
+    { path = "tokio::net::UdpSocket", reason = "tools do not use the network", allow-invalid = true },
+    { path = "ignore::Walk", reason = "walks go through the files of the project, which apply its limits", allow-invalid = true },
+    { path = "ignore::WalkBuilder", reason = "walks go through the files of the project, which apply its limits", allow-invalid = true },
+    { path = "ignore::WalkParallel", reason = "walks go through the files of the project, which apply its limits", allow-invalid = true },
+]
+
+disallowed-methods = [
+    { path = "std::fs::read", reason = "tools reach the disk only through the files of the project" },
+    { path = "std::fs::read_to_string", reason = "tools reach the disk only through the files of the project" },
+    { path = "std::fs::read_dir", reason = "tools reach the disk only through the files of the project" },
+    { path = "std::fs::read_link", reason = "tools reach the disk only through the files of the project" },
+    { path = "std::fs::metadata", reason = "tools reach the disk only through the files of the project" },
+    { path = "std::fs::symlink_metadata", reason = "tools reach the disk only through the files of the project" },
+    { path = "std::fs::canonicalize", reason = "tools reach the disk only through the files of the project" },
+    { path = "std::fs::exists", reason = "tools reach the disk only through the files of the project" },
+    { path = "std::fs::write", reason = "tools do not write" },
+    { path = "std::fs::copy", reason = "tools do not write" },
+    { path = "std::fs::rename", reason = "tools do not write" },
+    { path = "std::fs::create_dir", reason = "tools do not write" },
+    { path = "std::fs::create_dir_all", reason = "tools do not write" },
+    { path = "std::fs::remove_file", reason = "tools do not write" },
+    { path = "std::fs::remove_dir", reason = "tools do not write" },
+    { path = "std::fs::remove_dir_all", reason = "tools do not write" },
+    { path = "std::fs::hard_link", reason = "tools do not write" },
+    { path = "std::fs::set_permissions", reason = "tools do not write" },
+    { path = "std::path::Path::exists", reason = "tools reach the disk only through the files of the project" },
+    { path = "std::path::Path::try_exists", reason = "tools reach the disk only through the files of the project" },
+    { path = "std::path::Path::is_file", reason = "tools reach the disk only through the files of the project" },
+    { path = "std::path::Path::is_dir", reason = "tools reach the disk only through the files of the project" },
+    { path = "std::path::Path::is_symlink", reason = "tools reach the disk only through the files of the project" },
+    { path = "std::path::Path::metadata", reason = "tools reach the disk only through the files of the project" },
+    { path = "std::path::Path::symlink_metadata", reason = "tools reach the disk only through the files of the project" },
+    { path = "std::path::Path::read_dir", reason = "tools reach the disk only through the files of the project" },
+    { path = "std::path::Path::read_link", reason = "tools reach the disk only through the files of the project" },
+    { path = "std::path::Path::canonicalize", reason = "tools reach the disk only through the files of the project" },
+    { path = "tokio::fs::read", reason = "tools reach the disk only through the files of the project", allow-invalid = true },
+    { path = "tokio::fs::read_to_string", reason = "tools reach the disk only through the files of the project", allow-invalid = true },
+    { path = "tokio::fs::read_dir", reason = "tools reach the disk only through the files of the project", allow-invalid = true },
+    { path = "tokio::fs::read_link", reason = "tools reach the disk only through the files of the project", allow-invalid = true },
+    { path = "tokio::fs::metadata", reason = "tools reach the disk only through the files of the project", allow-invalid = true },
+    { path = "tokio::fs::symlink_metadata", reason = "tools reach the disk only through the files of the project", allow-invalid = true },
+    { path = "tokio::fs::canonicalize", reason = "tools reach the disk only through the files of the project", allow-invalid = true },
+    { path = "tokio::fs::try_exists", reason = "tools reach the disk only through the files of the project", allow-invalid = true },
+    { path = "tokio::fs::write", reason = "tools do not write", allow-invalid = true },
+    { path = "tokio::fs::copy", reason = "tools do not write", allow-invalid = true },
+    { path = "tokio::fs::rename", reason = "tools do not write", allow-invalid = true },
+    { path = "tokio::fs::create_dir", reason = "tools do not write", allow-invalid = true },
+    { path = "tokio::fs::create_dir_all", reason = "tools do not write", allow-invalid = true },
+    { path = "tokio::fs::remove_file", reason = "tools do not write", allow-invalid = true },
+    { path = "tokio::fs::remove_dir", reason = "tools do not write", allow-invalid = true },
+    { path = "tokio::fs::remove_dir_all", reason = "tools do not write", allow-invalid = true },
+    { path = "tokio::fs::hard_link", reason = "tools do not write", allow-invalid = true },
+    { path = "tokio::fs::set_permissions", reason = "tools do not write", allow-invalid = true },
+]

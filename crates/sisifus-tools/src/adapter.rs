@@ -1,0 +1,109 @@
+//! Turns a `BuiltinTool` into the `Tool` of `sisifus-core`. This is the only code that parses
+//! arguments, and the last guard on the size of a result.
+
+use std::sync::Arc;
+
+use futures::future::BoxFuture;
+use schemars::generate::SchemaSettings;
+use sisifus_core::{Tool, ToolSpec};
+
+use crate::contract::{BuiltinTool, ToolContext, ToolError};
+
+/// A built-in tool with its spec, generated once, and the context it runs with.
+pub(crate) struct Registered<T> {
+    tool: T,
+    spec: ToolSpec,
+    context: Arc<ToolContext>,
+}
+
+impl<T: BuiltinTool> Registered<T> {
+    pub(crate) fn new(tool: T, context: Arc<ToolContext>) -> Self {
+        let spec = ToolSpec {
+            name: T::NAME.into(),
+            description: T::DESCRIPTION.into(),
+            input_schema: schema_for::<T::Arguments>(),
+        };
+        Self {
+            tool,
+            spec,
+            context,
+        }
+    }
+}
+
+impl<T: BuiltinTool> Tool for Registered<T> {
+    fn spec(&self) -> ToolSpec {
+        self.spec.clone()
+    }
+
+    fn execute(&self, arguments: serde_json::Value) -> BoxFuture<'_, Result<String, ToolError>> {
+        Box::pin(async move {
+            let arguments = serde_json::from_value::<T::Arguments>(arguments)
+                .map_err(|error| ToolError::InvalidArguments(error.to_string()))?;
+            let output = self.tool.run(arguments, &self.context).await?;
+            Ok(cut(output, self.context.limits().max_output_bytes))
+        })
+    }
+}
+
+/// The JSON Schema of the arguments, as the model receives it.
+///
+/// Subschemas are inlined, because some services do not resolve `$ref`. The `$schema` and
+/// `title` keys are left out: they tell the model nothing.
+fn schema_for<A: schemars::JsonSchema>() -> serde_json::Value {
+    let mut schema = SchemaSettings::draft2020_12()
+        .with(|settings| {
+            settings.inline_subschemas = true;
+            settings.meta_schema = None;
+        })
+        .into_generator()
+        .into_root_schema_for::<A>();
+    schema.remove("title");
+    schema.to_value()
+}
+
+/// Cuts `output` so that it fits in `max_bytes`, note included, at a character boundary.
+fn cut(mut output: String, max_bytes: usize) -> String {
+    if output.len() <= max_bytes {
+        return output;
+    }
+    let note = if max_bytes.is_multiple_of(1024) {
+        format!("\n(output cut at {} KiB)", max_bytes / 1024)
+    } else {
+        format!("\n(output cut at {max_bytes} bytes)")
+    };
+    let end = output.floor_char_boundary(max_bytes.saturating_sub(note.len()));
+    output.truncate(end);
+    output.push_str(&note);
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_output_is_unchanged() {
+        assert_eq!(cut("hi".into(), 1024), "hi");
+        assert_eq!(cut("x".repeat(1024), 1024), "x".repeat(1024));
+    }
+
+    #[test]
+    fn long_output_is_cut_with_a_note_and_fits() {
+        let output = cut("x".repeat(5000), 2048);
+        assert_eq!(output.len(), 2048);
+        assert!(output.ends_with("\n(output cut at 2 KiB)"));
+
+        let output = cut("x".repeat(500), 100);
+        assert!(output.len() <= 100);
+        assert!(output.ends_with("\n(output cut at 100 bytes)"));
+    }
+
+    #[test]
+    fn cuts_at_a_character_boundary() {
+        // "é" is two bytes, so an odd limit falls inside a character.
+        let output = cut("é".repeat(100), 101);
+        assert!(output.len() <= 101);
+        assert!(output.starts_with('é'));
+    }
+}

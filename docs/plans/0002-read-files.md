@@ -1,6 +1,6 @@
 # Plan 0002: read files of the project, and a contract for every tool
 
-- Status: reviewed twice, not started. The contract (sections 4.1 to 4.3) is approved, with the
+- Status: reviewed twice; step 1 done. The contract (sections 4.1 to 4.3) is approved, with the
   amendments of the second review (section 11).
 - Date: 2026-12-17. Updated on 2026-12-18 with the decisions of both reviews.
 
@@ -355,8 +355,10 @@ no `$ref` (some services do not resolve references **[?]**), the deserialize con
 **Compatibility with providers [?].** Besides `$ref`, `schemars` emits constructs that some services
 may reject: `"type": ["string", "null"]` for an `Option<String>`, and `"format"` with `minimum` for
 integers [V]. Every spec is sent with every request, so one rejected schema would fail every turn that
-offers tools. Step 1 confirms the specs with a real turn against OpenRouter and Ollama. If a service
-rejects them, `adapter.rs` gains a small `schemars` `Transform` that replaces type arrays with the
+offers tools. Step 1 confirmed the spec of `echo` with real turns on 2026-12-18: `qwen3:4b` in Ollama
+and `z-ai/glm-5.3:free` in OpenRouter called it and finished the turn [V]. That schema has only a
+string, so the constructs above are still unconfirmed: step 4 repeats the check with `read_file`,
+whose `offset` and `limit` are optional integers. If a service rejects them, `adapter.rs` gains a small `schemars` `Transform` that replaces type arrays with the
 non-null type and removes `format` (`schemars` already has a `RestrictFormats` transform [V]), and a
 conformance test that forbids both. Not before a service rejects them.
 
@@ -1180,7 +1182,8 @@ Spans several crates, so the scope is left out of the title. No tool reads files
   - a walk lists a file exactly when `read_file` accepts it;
   - cancellation of a read of `long.txt` with smaller limits;
   - a file with terminal escape sequences, read through the CLI, prints escaped.
-- **Done when:** with a free model in OpenRouter, `sisifus-cli --root . "How many model requests may
+- **Done when:** the turns of step 1 are repeated with `read_file`, whose schema has optional
+  integers, and both services accept it; and with a free model in OpenRouter, `sisifus-cli --root . "How many model requests may
   one turn make? Read crates/sisifus-core/src/session.rs."` writes a log with a successful `read_file`
   call on `crates/sisifus-core/src/session.rs`, and the reply says 20. The window started with `.` does
   the same.
