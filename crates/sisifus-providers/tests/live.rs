@@ -111,6 +111,7 @@ async fn a_model_uses_a_tool_and_remembers_the_conversation() {
         Arc::new(OpenAiCompatible::new(settings).unwrap()),
         Arc::new(Tools),
         Arc::new(AllowAll),
+        String::new(),
     );
 
     let events = ask(

@@ -81,6 +81,10 @@ The names on the right of the line are the events. Each one is given to the `Eve
 binary, and the loop continues when the sink returns. Both binaries write the event to the
 session log first and show it afterwards.
 
+Each request to the provider carries the history and, apart from it, the session's instructions:
+a short text written by Sisifus that the model reads first
+([ADR 0014](docs/adr/0014-tell-the-model-the-project-name.md)). Today the binaries pass none.
+
 What can interrupt a turn:
 
 - **Cancellation.** Every wait in the loop ends when the `CancellationToken` is cancelled. A

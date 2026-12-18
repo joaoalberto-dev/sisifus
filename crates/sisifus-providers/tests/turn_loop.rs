@@ -127,6 +127,7 @@ fn session(provider: &Arc<FakeProvider>, tools: &Probe, policy: Policy) -> Sessi
         provider.clone(),
         Arc::new(tools.clone()),
         Arc::new(policy),
+        String::new(),
     )
 }
 
@@ -504,6 +505,7 @@ async fn nothing_is_asked_about_the_model_without_tools_to_offer() {
         provider.clone(),
         Arc::new(NoTools),
         Arc::new(Policy::Allow),
+        String::new(),
     );
 
     assert_eq!(run(&mut session).await.0, TurnOutcome::Completed);
@@ -618,4 +620,38 @@ async fn a_model_that_never_stops_calling_tools_is_stopped() {
         turn_id: TURN,
         message: "the turn reached the limit of 20 model requests".into()
     }));
+}
+
+#[tokio::test]
+async fn every_request_carries_the_instructions() {
+    let provider = Arc::new(FakeProvider::new(vec![
+        vec![call("probe")],
+        vec![delta("done")],
+        vec![delta("again")],
+    ]));
+    let tools = Probe::default();
+    let mut session = Session::new(
+        SessionId::new("test"),
+        provider.clone(),
+        Arc::new(tools.clone()),
+        Arc::new(Policy::Allow),
+        "You are working on a project.".into(),
+    );
+
+    run(&mut session).await;
+    run(&mut session).await;
+
+    let requests = provider.requests();
+    // Before and after a tool call, and in the next turn.
+    assert_eq!(requests.len(), 3);
+    for request in requests {
+        assert_eq!(request.instructions, "You are working on a project.");
+    }
+    // They are not part of the conversation.
+    assert!(
+        session
+            .history()
+            .iter()
+            .all(|message| !matches!(message, Message::User { text } if text.contains("project")))
+    );
 }

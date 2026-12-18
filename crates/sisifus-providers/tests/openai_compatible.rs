@@ -58,6 +58,7 @@ fn impatient(server: &Server, idle_timeout: Duration) -> OpenAiCompatible {
 
 fn request() -> ProviderRequest {
     ProviderRequest {
+        instructions: String::new(),
         messages: vec![Message::User { text: "hi".into() }],
         tools: Vec::new(),
     }

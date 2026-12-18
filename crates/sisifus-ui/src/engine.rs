@@ -139,7 +139,14 @@ async fn run(
     tracing::info!(provider_id, model, path = %log.path().display(), "session started");
 
     let toolbox = sisifus_tools::toolbox(environment)?;
-    let mut session = Session::new(log.id().clone(), provider, toolbox.tools, toolbox.policy);
+    let mut session = Session::new(
+        log.id().clone(),
+        provider,
+        toolbox.tools,
+        toolbox.policy,
+        // The instructions of ADR 0014 come with step 4 of plan 0003.
+        String::new(),
+    );
 
     // Fails only if the window is gone, and then the loop below ends too.
     let _ = messages.send(EngineMessage::Connected {

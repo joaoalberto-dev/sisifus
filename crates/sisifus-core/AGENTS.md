@@ -23,6 +23,9 @@ it to the outside.
   the file format: see `docs/adr/0004-session-event-log.md` and, before version 1.0,
   `docs/adr/0008-unstable-log-format.md`.
 - Traits return boxed futures and streams, because sessions hold them as `dyn` objects.
+- A session's instructions go into every `ProviderRequest`, apart from the history. They are not a
+  `Message`: nothing that walks the history has to know about them. See
+  `docs/adr/0014-tell-the-model-the-project-name.md`.
 
 ## Tests
 

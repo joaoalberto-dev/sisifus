@@ -28,6 +28,8 @@ Implementations of the `Provider` trait of `sisifus-core`:
 ## Patterns of `OpenAiCompatible`
 
 - Never ask which service is on the other side. See `docs/adr/0009-one-chat-completions-adapter.md`.
+- The instructions of a request are its first message, with the role `system`, and only when they
+  are not empty.
 - Build every `ProviderError` that contains text from outside in `error.rs`, through
   `Reporter::clean`. It removes the key and control characters.
 - Never log a request. It contains the key and the conversation.

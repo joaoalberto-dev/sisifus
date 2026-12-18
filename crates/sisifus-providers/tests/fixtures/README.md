@@ -37,6 +37,10 @@ Leave it out for Ollama.
 
 Every request of a conversation has `"stream": true` and, unless the table says otherwise, only one user message.
 
+A first message with the role `system`, which carries the instructions of a session, was checked on
+2026-12-18 with `qwen3:4b` on Ollama, without a recording: the reply followed it. The responses do not
+depend on it, so no file holds one.
+
 ## What was changed
 
 - Only the headers that matter to the adapter were kept. Cookies and identifiers were removed.

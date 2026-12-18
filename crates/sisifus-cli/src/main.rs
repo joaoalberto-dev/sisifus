@@ -166,7 +166,14 @@ async fn run(
     let log =
         SessionLog::create(sessions, project_root).context("could not create the session log")?;
     let toolbox = sisifus_tools::toolbox(environment)?;
-    let mut session = Session::new(log.id().clone(), provider, toolbox.tools, toolbox.policy);
+    let mut session = Session::new(
+        log.id().clone(),
+        provider,
+        toolbox.tools,
+        toolbox.policy,
+        // The instructions of ADR 0014 come with step 4 of plan 0003.
+        String::new(),
+    );
 
     let mut sink = LoggingSink(log);
     let outcome = session.run_turn(message, cancel, &mut sink).await?;
