@@ -4,7 +4,7 @@ A feature that takes more than one small pull request starts as a plan in this d
 written and reviewed before the code. Finding a wrong assumption in a page of text is cheaper
 than finding it in an implementation.
 
-There are no plans at the moment. The next one is number 0003.
+Plan [0003](0003-instructions.md) tells the model where it works. The next one is number 0004.
 
 ## Writing a plan
 
