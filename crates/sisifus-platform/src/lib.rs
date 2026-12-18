@@ -5,9 +5,15 @@
 //! stay identical on every system.
 
 mod dirs;
+#[cfg(any(test, feature = "test-support"))]
+mod link;
 mod private_file;
+mod project_root;
 mod shell;
 
-pub use dirs::{AppDirs, NoHomeDirectoryError};
+pub use dirs::{AppDirs, NoHomeDirectoryError, home_dir};
+#[cfg(any(test, feature = "test-support"))]
+pub use link::{link_directory, link_file};
 pub use private_file::write_private;
+pub use project_root::{PathError, ProjectPath, ProjectRoot, RefusedRoot, RootError, check_root};
 pub use shell::shell_command;

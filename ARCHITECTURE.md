@@ -45,6 +45,7 @@ configured.
 | Asking the policy before each call   | `sisifus-core`, `Session::handle_tool_call`   |
 | File format of sessions              | `sisifus-store`                               |
 | Directories, private files, shell    | `sisifus-platform`                            |
+| Confining paths to the project root  | `sisifus-platform`, `project_root.rs`         |
 | Colors and sizes                     | `sisifus-ui`, `theme.rs`                      |
 | Keyboard shortcuts                   | `sisifus-ui`, `actions.rs`                    |
 | Automated checks                     | `xtask`                                       |

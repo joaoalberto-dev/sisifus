@@ -1,6 +1,6 @@
 # Plan 0002: read files of the project, and a contract for every tool
 
-- Status: reviewed twice; step 1 done. The contract (sections 4.1 to 4.3) is approved, with the
+- Status: reviewed twice; steps 1 and 2 done. The contract (sections 4.1 to 4.3) is approved, with the
   amendments of the second review (section 11).
 - Date: 2026-12-17. Updated on 2026-12-18 with the decisions of both reviews.
 
@@ -534,14 +534,19 @@ pub fn home_dir() -> Option<PathBuf>;
    `COM1`, `LPT1`… with any extension, in any case). These are refused on every system, so that a
    test on Linux proves the Windows behavior.
 2. **Disk.** The components are joined to the canonical root and the result is canonicalized, which
-   resolves symbolic links, Windows junctions, 8.3 short names and the case of names **[?]**. The
-   canonical result must start with the canonical root, compared component by component.
+   resolves symbolic links, Windows junctions, 8.3 short names and the case of names [V, step 2 in
+   CI]. The canonical result must start with the canonical root, compared component by component.
 
 The second stage is what makes symbolic links and junctions safe: a link inside the project that
 points outside it is refused, and one that points inside is followed. `relative` must have the case
-of the names on disk, because the ignore rules of section 4.7 compare names. If canonicalization keeps
-the case it was given, as it may on macOS **[?]**, `resolve` takes each name from its directory
-listing instead. Step 2 finds out which.
+of the names on disk, because the ignore rules of section 4.7 compare names. Canonicalization gives
+it on macOS and Windows: `readme.MD` resolves to `README.md` [V, step 2 in CI], so `resolve` needs no
+directory listing.
+
+A network path (`\\server\share`) is refused from its text alone, never looked up: on Windows, only
+looking one up connects to the server and may send it the credentials of the user. An error never
+shows an absolute path that the model did not write: an entry found outside the root shows only its
+last name. Windows device names get their own error, `PathError::ReservedName`.
 
 A model that writes an absolute path inside the root gets an error that gives the relative path to
 use, computed from its request: `use a path relative to the project root: "src/main.rs"`. Absolute
@@ -1128,9 +1133,11 @@ affects in the same pull request. Paths are from the root of the repository.
   - `ProjectRoot::new` refuses a missing path, a file and, on Linux, a name that is not UTF-8;
   - `check_root` with every refused case, given plain paths, never the real home.
 
-  File symbolic links on Windows need a privilege that CI may lack **[?]**. If the Windows runner
-  cannot create one, that test is left out on Windows, and ADR 0013 says that file links on Windows
-  are untested. A test never prints a warning and passes.
+  File symbolic links on Windows need a privilege, which the Windows runner of CI has: the test runs
+  on the three systems [V]. On a machine without it, the test fails rather than passing silently.
+  The test of 8.3 names accepts "does not exist", for volumes that do not create them; the runner's
+  own temporary directory is reached through a short name (`RUNNER~1`), and the tests that use it
+  pass, which shows that canonicalization expands them.
 - **Done when:** the tests pass in CI on Windows, macOS and Linux, and each **[?]** of 4.5 is replaced,
   in this plan and in ADR 0013, by the behavior CI observed.
 
@@ -1281,9 +1288,8 @@ Each step lists its tests. Across all of them:
 
 **Risks**
 
-- **Canonicalization differs between systems** in ways this plan assumes ([?] in 4.5): junctions, case
-  on macOS, 8.3 names. Step 2 tests each one before any tool depends on it, and the design changes if
-  a test disagrees.
+- **Canonicalization may differ on systems CI does not cover**, such as other file systems or network
+  drives. Step 2 confirmed junctions, links, case and 8.3 names on the runners of GitHub.
 - **The ignore check through the walker is unconfirmed** ([?] in 4.7). Step 4 confirms that
   `filter_entry` can restrict a walk to one path's ancestors; if not, the design returns to review
   before a single-path check is written by hand.
