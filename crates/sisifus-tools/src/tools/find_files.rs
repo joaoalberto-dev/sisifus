@@ -104,7 +104,7 @@ mod tests {
             "src/tools/test_read.py",
             "tests/test_main.py",
             "tests/deep/test_more.py",
-            "Docs/Upper.MD",
+            "notes/UPPER.MD",
         ] {
             fixture.write(path, b"x").unwrap();
         }
@@ -148,6 +148,8 @@ mod tests {
 
     #[test]
     fn case_matters() {
+        // `notes/` shares no name with another directory of the fixture: on macOS and Windows,
+        // `Docs/` would be the existing `docs/`.
         let fixture = tree();
         assert_eq!(
             find(&fixture, json!({"pattern": "*.md"})).unwrap(),
@@ -155,7 +157,7 @@ mod tests {
         );
         assert_eq!(
             find(&fixture, json!({"pattern": "*.MD"})).unwrap(),
-            "Docs/Upper.MD"
+            "notes/UPPER.MD"
         );
     }
 
