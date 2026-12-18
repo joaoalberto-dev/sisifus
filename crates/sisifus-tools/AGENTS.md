@@ -1,7 +1,8 @@
 # sisifus-tools
 
-The tools a session can use, the registry that finds them by name, and the policies that decide
-whether they may run. Today the only tool is `echo`.
+The tools a session can use, and the policy that decides whether they may run. Today the only tool
+is `echo`. The binaries call `toolbox()`, which builds every tool and the policy from one list, and
+never name a tool. The decision is in `docs/adr/0012-tool-contract.md`.
 
 ## Dependencies
 
@@ -9,17 +10,50 @@ whether they may run. Today the only tool is `echo`.
 - **Must not use:** providers, store or the binaries. A tool must not know who called it or where
   the session is saved.
 
-## Patterns
+## Layout
 
-- Arguments come from a model that may be manipulated by what it reads. Parse them into a struct
-  with `#[serde(deny_unknown_fields)]`, and validate them before acting.
+| File | What it holds |
+| --- | --- |
+| `contract.rs` | `BuiltinTool`, what a tool declares; `Access`, its level; `ToolContext`, all it receives. |
+| `adapter.rs` | Turns a `BuiltinTool` into the core `Tool`: generates the schema, parses the arguments, cuts the result. |
+| `registry.rs` | `ToolRegistry`: checks names and schemas, rejects duplicates. |
+| `policy.rs` | `AccessPolicy`, and `GRANTED`, the levels allowed by default. `DenyAll`. |
+| `limits.rs` | `Limits`: fixed sizes and times, smaller in tests. |
+| `tools/` | One file per tool, and `register_all` in `mod.rs`. |
+| `conformance.rs` | Tests that run over every registered tool. |
+
+## Adding a tool
+
+1. Create `src/tools/<name>.rs` with a unit struct that implements `BuiltinTool`, and an arguments
+   struct with `#[derive(Deserialize, JsonSchema)]`, `#[serde(deny_unknown_fields)]` and a doc
+   comment on every field: the comment is what the model reads. `tools/echo.rs` is the smallest
+   example.
+2. In `src/tools/mod.rs`, add `mod <name>;` and one `registry.add(...)?;` line in `register_all`.
+3. Run `INSTA_UPDATE=always cargo nextest run -p sisifus-tools`, then read the diff of
+   `src/snapshots/sisifus_tools__conformance__specs.snap`. It shows exactly what the model will be
+   told.
+
+That is all: no binary, no policy and no document changes. A tool of a level that is not in
+`GRANTED` is registered and denied. Granting a new level is a separate decision, in review.
+
+## Rules
+
+- Arguments come from a model that may be manipulated by what it reads. Their type is their
+  schema, so validate in the type where you can, and check the rest at the start of `run`.
+- Do not use `deserialize_with` or other `serde` attributes that `schemars` does not understand in
+  arguments: the schema would no longer describe what is accepted.
 - A tool does not check permission itself. The session asks the policy first. See
   `docs/adr/0005-tool-permissions.md`.
-- A tool is cancelled by dropping its future, so it must release everything on drop, including child
-  processes.
-- Return errors that help the model correct its request, without secrets in them.
-- A policy denies when in doubt.
+- A tool reaches nothing except through its `ToolContext`. `clippy.toml` in this crate forbids the
+  file system, processes and the network; CI fails if code here uses them directly. Do not add an
+  `#[expect]` for those lints in a tool.
+- A tool is cancelled by dropping its future, so it must release everything on drop.
+- Return errors that help the model correct its request, without secrets or absolute paths in
+  them.
+- `ACCESS` is a promise checked in review: declare the level of what the tool actually does.
 
 ## Tests
 
-Test each tool with invalid arguments. Test each policy with names that almost match.
+`conformance.rs` already tests every tool for valid names, descriptions, closed schemas, its
+examples, invalid and extra arguments, the size of its output and its permission. A tool's own
+tests cover only its behavior. Test the policy with names that almost match.

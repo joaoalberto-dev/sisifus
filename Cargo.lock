@@ -5474,6 +5474,8 @@ name = "sisifus-tools"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "insta",
+ "schemars",
  "serde",
  "serde_json",
  "sisifus-core",

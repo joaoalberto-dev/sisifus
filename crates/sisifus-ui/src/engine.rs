@@ -1,11 +1,11 @@
 //! The tokio side of the application: owns the session and runs its turns.
 
-use std::{path::PathBuf, sync::Arc};
+use std::path::PathBuf;
 
 use sisifus_config::Connection;
 use sisifus_core::{EventSink, Session, SessionEvent, SinkError};
 use sisifus_store::SessionLog;
-use sisifus_tools::{AllowList, Echo, ToolRegistry};
+use sisifus_tools::ToolEnvironment;
 use tokio::{
     runtime::Runtime,
     sync::{mpsc, oneshot},
@@ -117,14 +117,8 @@ async fn run(
     let log = SessionLog::create(&sessions)?;
     tracing::info!(provider_id, model, path = %log.path().display(), "session started");
 
-    let mut tools = ToolRegistry::default();
-    tools.register(Echo)?;
-    let mut session = Session::new(
-        log.id().clone(),
-        provider,
-        Arc::new(tools),
-        Arc::new(AllowList::new([Echo::NAME])),
-    );
+    let toolbox = sisifus_tools::toolbox(ToolEnvironment::default())?;
+    let mut session = Session::new(log.id().clone(), provider, toolbox.tools, toolbox.policy);
 
     // Fails only if the window is gone, and then the loop below ends too.
     let _ = messages.send(EngineMessage::Connected { provider_id, model });
@@ -154,7 +148,7 @@ impl EventSink for InterfaceSink {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, sync::mpsc::channel, time::Duration};
+    use std::{fs, sync::Arc, sync::mpsc::channel, time::Duration};
 
     use sisifus_core::TurnOutcome;
     use sisifus_providers::FakeProvider;

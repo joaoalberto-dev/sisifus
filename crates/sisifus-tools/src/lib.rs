@@ -1,12 +1,82 @@
-//! The tools a session can use and the policies that decide whether they may run.
+//! The tools a session can use and the policy that decides whether they may run.
 //!
-//! Nothing runs unless a policy allows it: [`DenyAll`] is the default, and [`AllowList`]
-//! allows only the names it was given.
+//! [`toolbox`] builds every built-in tool together with an access policy, from the same
+//! list, so that the two cannot disagree. A call runs only if the access level its tool
+//! declared is granted. [`DenyAll`] refuses everything. See
+//! `docs/adr/0012-tool-contract.md`.
 
-mod echo;
+mod adapter;
+#[cfg(test)]
+mod conformance;
+mod contract;
+mod limits;
 mod policy;
 mod registry;
+mod tools;
 
-pub use echo::Echo;
-pub use policy::{AllowList, DenyAll};
-pub use registry::{DuplicateToolError, ToolRegistry};
+use std::sync::Arc;
+
+use sisifus_core::{PermissionPolicy, ToolSet};
+
+pub use policy::DenyAll;
+
+use crate::{contract::ToolContext, limits::Limits, policy::AccessPolicy, registry::ToolRegistry};
+
+/// What the binary knows and the tools need.
+#[derive(Debug, Default)]
+pub struct ToolEnvironment {
+    limits: Limits,
+}
+
+/// The tools of a session and the policy that guards them, built together so that they
+/// cannot disagree.
+pub struct Toolbox {
+    /// Every built-in tool.
+    pub tools: Arc<dyn ToolSet>,
+    /// Allows a call when the access level of its tool is granted.
+    pub policy: Arc<dyn PermissionPolicy>,
+}
+
+/// Why the tools could not be assembled. Each case is a mistake in this crate, which a test
+/// of the built-in tools finds before it reaches a user.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ToolboxError {
+    /// Two tools have the same name.
+    #[error("a tool named `{0}` is already registered")]
+    DuplicateName(String),
+    /// A name has characters other than lowercase ASCII letters, digits and `_`, or is
+    /// empty or longer than 64 bytes.
+    #[error("`{0}` is not a valid tool name")]
+    InvalidName(String),
+    /// The schema generated for the arguments of a tool cannot be sent to a model.
+    #[error("the schema of `{tool}` is not valid: {reason}")]
+    InvalidSchema {
+        /// The name of the tool.
+        tool: String,
+        /// What is wrong with the schema.
+        reason: String,
+    },
+}
+
+/// Builds every built-in tool, and a policy that grants the access levels allowed by
+/// default.
+///
+/// # Errors
+///
+/// Fails if a built-in tool has an invalid or duplicate name, or a schema that is not an
+/// object. The tests of this crate make sure none does.
+pub fn toolbox(environment: ToolEnvironment) -> Result<Toolbox, ToolboxError> {
+    let registry = registry(environment)?;
+    let policy = AccessPolicy::new(registry.entries().map(|(name, entry)| (name, entry.access)));
+    Ok(Toolbox {
+        tools: Arc::new(registry),
+        policy: Arc::new(policy),
+    })
+}
+
+fn registry(environment: ToolEnvironment) -> Result<ToolRegistry, ToolboxError> {
+    let mut registry = ToolRegistry::new(ToolContext::new(environment.limits));
+    tools::register_all(&mut registry)?;
+    Ok(registry)
+}
