@@ -5513,6 +5513,7 @@ name = "sisifus-tools"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "globset",
  "ignore",
  "insta",
  "schemars",

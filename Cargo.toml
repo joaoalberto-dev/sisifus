@@ -28,6 +28,7 @@ gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] 
 anyhow = "1.0.105"
 directories = "6.0.0"
 futures = "0.3.34"
+globset = "0.4.22"
 ignore = "0.4.35"
 insta = "1.49.0"
 # Without the default features, which would add HTTP/2. See docs/adr/0009-one-chat-completions-adapter.md.

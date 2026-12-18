@@ -1,7 +1,7 @@
 # sisifus-tools
 
 The tools a session can use, and the policy that decides whether they may run. Today they are
-`echo`, `read_file` and `list_directory`. The binaries call `toolbox()`, which builds every tool and the policy from
+`echo`, `read_file`, `list_directory` and `find_files`. The binaries call `toolbox()`, which builds every tool and the policy from
 one list, and never name a tool. The decisions are in `docs/adr/0012-tool-contract.md` and, for
 files, `docs/adr/0013-project-root.md`.
 

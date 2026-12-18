@@ -21,6 +21,31 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
     "name": "echo"
   },
   {
+    "description": "Finds files whose path matches a glob pattern, such as `*.rs` or `src/**/test_*.py`. Skips files ignored by .gitignore.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "default": null,
+          "description": "The directory to search, relative to the project root. Default: the root.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pattern": {
+          "description": "A glob. Without `/` it matches the file name at any depth, such as `*.rs`. With `/` it\nmatches the path from `path`, such as `src/**/test_*.py`. `*` stays within one\ndirectory; `**` crosses them. Case matters.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "type": "object"
+    },
+    "name": "find_files"
+  },
+  {
     "description": "Lists one directory of the project, without descending into subdirectories. Directories end with `/`. Skips files ignored by .gitignore.",
     "input_schema": {
       "additionalProperties": false,

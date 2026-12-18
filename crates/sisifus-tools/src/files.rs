@@ -13,10 +13,12 @@ use std::{
     ffi::OsString,
     fs::{self, File},
     io::{self, BufRead, BufReader, Read},
+    ops::ControlFlow,
     path::{Path, PathBuf},
     time::Instant,
 };
 
+use globset::{GlobBuilder, GlobMatcher};
 use ignore::WalkBuilder;
 use sisifus_platform::{PathError, ProjectPath, ProjectRoot};
 use tokio_util::sync::CancellationToken;
@@ -213,6 +215,78 @@ impl ProjectFiles {
         Ok(listing)
     }
 
+    /// Visits the files under the path the model asked for, in walk order: depth first, by
+    /// name. Sensitive and ignored files are left out, and links are not followed. Stops when
+    /// `visit` breaks, or at the time limit, which the result reports.
+    pub(crate) fn walk(
+        &self,
+        requested: &str,
+        cancel: &CancellationToken,
+        mut visit: impl FnMut(&WalkedFile<'_>) -> ControlFlow<()>,
+    ) -> Result<WalkEnd, FileError> {
+        let deadline = Instant::now() + self.limits.walk_time;
+        let start = self.resolve(requested)?;
+        let start_path = start.path().to_path_buf();
+        let start_relative = start.relative().to_owned();
+        let depth = start_path
+            .strip_prefix(self.root.path())
+            .map_or(0, |relative| relative.components().count());
+
+        let root = self.root.path().to_path_buf();
+        let protected = self.protected.clone();
+        let keep = start_path.clone();
+        let walk = self
+            .walker(self.root.path())
+            .filter_entry(move |entry| {
+                let path = entry.path();
+                if keep.starts_with(path) {
+                    return true;
+                }
+                if !path.starts_with(&keep) {
+                    return false;
+                }
+                // Never descends into a sensitive directory, such as `.git/`.
+                let sensitive = protected.iter().any(|dir| path.starts_with(dir))
+                    || relative_text(&root, path)
+                        .is_some_and(|text| sensitive_reason(&text).is_some());
+                !sensitive
+            })
+            .build();
+
+        for entry in walk {
+            check(cancel)?;
+            if Instant::now() >= deadline {
+                return Ok(WalkEnd { stopped: true });
+            }
+            let Ok(entry) = entry else { continue };
+            if entry.depth() < depth || !entry.file_type().is_some_and(|kind| kind.is_file()) {
+                continue;
+            }
+            let Some(relative) = relative_text(self.root.path(), entry.path()) else {
+                continue;
+            };
+            if sensitive_reason(&relative).is_some() {
+                continue;
+            }
+            let from_start = if start_relative.is_empty() {
+                relative.as_str()
+            } else {
+                relative
+                    .strip_prefix(&start_relative)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .unwrap_or_else(|| relative.rsplit('/').next().unwrap_or(&relative))
+            };
+            let file = WalkedFile {
+                relative: &relative,
+                from_start,
+            };
+            if visit(&file).is_break() {
+                break;
+            }
+        }
+        Ok(WalkEnd { stopped: false })
+    }
+
     /// The names in `directory` that the ignore rules let a walk reach. The walk starts at
     /// the root, like `is_visible`, and keeps only the ancestors of `directory` and its
     /// children, so that a listing and a read always agree.
@@ -294,6 +368,64 @@ impl ProjectFiles {
             .sort_by_file_name(Ord::cmp);
         walker
     }
+}
+
+/// The path of a found entry relative to the root, with `/`. `None` if it is not UTF-8,
+/// which a model could not write anyway.
+fn relative_text(root: &Path, path: &Path) -> Option<String> {
+    let relative = path.strip_prefix(root).ok()?.to_str()?;
+    Some(relative.replace('\\', "/"))
+}
+
+/// The one glob rule of every tool: a pattern without `/` matches the file name at any
+/// depth (`*.rs`), and a pattern with `/` matches the path relative to where the walk
+/// started (`src/**/test_*.py`). `*` and `?` do not cross `/`; `**` does. Case matters on
+/// every system.
+pub(crate) struct Glob {
+    matcher: GlobMatcher,
+    whole_path: bool,
+}
+
+impl Glob {
+    pub(crate) fn new(pattern: &str) -> Result<Self, ToolError> {
+        if pattern.is_empty() {
+            return Err(ToolError::InvalidArguments("the pattern is empty".into()));
+        }
+        let matcher = GlobBuilder::new(pattern)
+            .literal_separator(true)
+            .case_insensitive(false)
+            .build()
+            .map_err(|error| ToolError::InvalidArguments(format!("invalid pattern: {error}")))?
+            .compile_matcher();
+        Ok(Self {
+            matcher,
+            whole_path: pattern.contains('/'),
+        })
+    }
+
+    pub(crate) fn matches(&self, file: &WalkedFile<'_>) -> bool {
+        if self.whole_path {
+            self.matcher.is_match(file.from_start)
+        } else {
+            let name = file.relative.rsplit('/').next().unwrap_or(file.relative);
+            self.matcher.is_match(name)
+        }
+    }
+}
+
+/// A file found by `walk`.
+pub(crate) struct WalkedFile<'a> {
+    /// Relative to the root, as shown to the model.
+    pub(crate) relative: &'a str,
+    /// Relative to where the walk started; the file name if the walk started at the file.
+    pub(crate) from_start: &'a str,
+}
+
+/// How a walk ended.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct WalkEnd {
+    /// Whether the time limit ended it.
+    pub(crate) stopped: bool,
 }
 
 /// The entries of one directory, directories first, then the rest, each group by name.
@@ -702,6 +834,61 @@ mod tests {
             assert!(files.resolve(path).is_err(), "{path}");
         }
         assert!(walked.contains(&"deep/kept.rs".to_owned()));
+    }
+
+    #[test]
+    fn every_file_a_walk_finds_can_be_read_and_the_rest_cannot() {
+        let fixture = Fixture::new().unwrap();
+        fixture.write("deep/.gitignore", b"*.tmp\n").unwrap();
+        fixture.write("deep/scratch.tmp", b"x").unwrap();
+        fixture.write("deep/kept.rs", b"x").unwrap();
+        fixture.write("vendor/x/.git/config", b"GIT").unwrap();
+        let files = files(&fixture);
+        let mut found = Vec::new();
+        let end = files
+            .walk("", &CancellationToken::new(), |file| {
+                found.push(file.relative.to_owned());
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+        assert!(!end.stopped);
+        for path in &found {
+            assert!(files.resolve(path).is_ok(), "found but refused: {path}");
+        }
+        for path in [
+            "deep/scratch.tmp",
+            "local/secret.txt",
+            ".env",
+            "credentials.json",
+            ".git/config",
+            "vendor/x/.git/config",
+            "link-outside/secret.txt",
+        ] {
+            assert!(!found.contains(&path.to_owned()), "{path}: {found:?}");
+        }
+        assert!(found.contains(&"deep/kept.rs".to_owned()));
+        // Depth first, by name.
+        let mut sorted = found.clone();
+        sorted.sort_by_key(|path| path.split('/').map(str::to_owned).collect::<Vec<_>>());
+        assert_eq!(found, sorted);
+    }
+
+    #[test]
+    fn a_cancelled_walk_stops_at_the_next_entry() {
+        let fixture = Fixture::new().unwrap();
+        for n in 0..2000 {
+            fixture.write(&format!("many/{n:04}.txt"), b"").unwrap();
+        }
+        let files = files(&fixture);
+        let cancel = CancellationToken::new();
+        let mut visited = 0;
+        let result = files.walk("many", &cancel, |_| {
+            visited += 1;
+            cancel.cancel();
+            ControlFlow::Continue(())
+        });
+        assert!(matches!(result, Err(FileError::Cancelled)), "{result:?}");
+        assert_eq!(visited, 1);
     }
 
     #[test]

@@ -19,6 +19,8 @@ pub(crate) struct Limits {
     pub(crate) line_chars: usize,
     /// How much of a file is read to decide whether it is binary.
     pub(crate) binary_probe_bytes: usize,
+    /// The most paths `find_files` returns.
+    pub(crate) find_results: usize,
     /// The most entries `list_directory` returns.
     pub(crate) list_entries: usize,
     /// How long a walk over the project may take. A walk that reaches it returns what it
@@ -34,6 +36,7 @@ impl Default for Limits {
             read_lines: 2000,
             line_chars: 2000,
             binary_probe_bytes: 8 * 1024,
+            find_results: 200,
             list_entries: 500,
             walk_time: Duration::from_secs(30),
         }
