@@ -60,13 +60,16 @@ impl fmt::Display for Date {
 pub fn instructions(project: Option<&str>, system: &str, today: Date) -> String {
     // The name is quoted, so that a name with quotes, new lines or words that look like an
     // instruction stays visibly one string.
+    //
+    // The text names no example file: a small model reads it as a hint and opens it, even when
+    // the project has no such file. Listing "." is always a good first step.
     let mut text = match project {
         Some(name) => format!(
             "You are working on a project named {name:?}, on {system}. Today is {today} (UTC).\n\
              \n\
-             File tools take paths relative to the root of the project: \".\" is the root, and \
-             \"src/main.rs\" is a file in it. A path may also start with the name of the \
-             project. Paths outside the project cannot be read.\n"
+             File tools take paths relative to the root of the project, where \".\" is the \
+             root. A path may also start with the name of the project. Paths outside the \
+             project cannot be read. To see what the project holds, list \".\".\n"
         ),
         None => format!(
             "You are running on {system}. Today is {today} (UTC).\n\
