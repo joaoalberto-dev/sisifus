@@ -10,6 +10,9 @@ pub type ProviderStream = BoxStream<'static, Result<ProviderEvent, ProviderError
 /// What the turn loop asks a provider to answer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProviderRequest {
+    /// Text written by Sisifus that the model reads before the conversation, such as the
+    /// name of the project. Empty when there is none. See ADR 0014.
+    pub instructions: String,
     /// The conversation so far, oldest first.
     pub messages: Vec<Message>,
     /// The tools the model may request.

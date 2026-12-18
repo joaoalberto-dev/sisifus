@@ -9,7 +9,7 @@ pub(super) fn body(model: &str, request: &ProviderRequest) -> Value {
     let mut body = json!({
         "model": model,
         "stream": true,
-        "messages": messages(&request.messages),
+        "messages": messages(&request.instructions, &request.messages),
     });
     if !request.tools.is_empty() {
         body["tools"] = request.tools.iter().map(tool).collect();
@@ -17,8 +17,12 @@ pub(super) fn body(model: &str, request: &ProviderRequest) -> Value {
     body
 }
 
-fn messages(history: &[Message]) -> Vec<Value> {
+fn messages(instructions: &str, history: &[Message]) -> Vec<Value> {
     let mut messages = Vec::new();
+    // Some services refuse a system message without content.
+    if !instructions.is_empty() {
+        messages.push(json!({"role": "system", "content": instructions}));
+    }
     // The text of the user messages that were not added yet.
     let mut user: Option<String> = None;
 
@@ -133,6 +137,7 @@ mod tests {
     #[test]
     fn every_kind_of_message_is_translated() {
         let request = ProviderRequest {
+            instructions: String::new(),
             messages: vec![
                 user("this turn failed"),
                 user("second try"),
@@ -217,8 +222,29 @@ mod tests {
     }
 
     #[test]
+    fn instructions_come_first_as_a_system_message() {
+        let request = ProviderRequest {
+            instructions: "You are working on a project.".into(),
+            messages: vec![user("hi"), reply("hello", &[]), user("bye")],
+            tools: Vec::new(),
+        };
+
+        assert_eq!(
+            body("m", &request)["messages"],
+            json!([
+                {"role": "system", "content": "You are working on a project."},
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "hello"},
+                {"role": "user", "content": "bye"},
+            ])
+        );
+    }
+
+    /// Also shows that empty instructions add no system message.
+    #[test]
     fn no_tools_means_no_field() {
         let request = ProviderRequest {
+            instructions: String::new(),
             messages: vec![user("hi")],
             tools: Vec::new(),
         };

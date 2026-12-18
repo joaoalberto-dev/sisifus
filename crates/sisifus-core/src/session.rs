@@ -17,6 +17,8 @@ const MAX_REQUESTS_PER_TURN: usize = 20;
 /// A conversation, and the loop that advances it one turn at a time.
 pub struct Session {
     id: SessionId,
+    /// Sent before the history in every request.
+    instructions: String,
     history: Vec<Message>,
     next_turn: TurnId,
     provider: Arc<dyn Provider>,
@@ -38,15 +40,18 @@ enum Reply {
 }
 
 impl Session {
-    /// Starts an empty session.
+    /// Starts an empty session. `instructions` go before the history in every request;
+    /// pass an empty string for none.
     pub fn new(
         id: SessionId,
         provider: Arc<dyn Provider>,
         tools: Arc<dyn ToolSet>,
         policy: Arc<dyn PermissionPolicy>,
+        instructions: String,
     ) -> Self {
         Self {
             id,
+            instructions,
             history: Vec::new(),
             next_turn: TurnId::FIRST,
             provider,
@@ -239,6 +244,7 @@ impl Session {
         };
 
         let mut stream = self.provider.stream(ProviderRequest {
+            instructions: self.instructions.clone(),
             messages: self.history.clone(),
             tools,
         });
