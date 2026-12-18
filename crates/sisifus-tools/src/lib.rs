@@ -4,6 +4,9 @@
 //! list, so that the two cannot disagree. A call runs only if the access level its tool
 //! declared is granted. [`DenyAll`] refuses everything. See
 //! `docs/adr/0012-tool-contract.md`.
+//!
+//! [`instructions`] writes what the model reads before the conversation, which describes
+//! the world of the tools. See `docs/adr/0014-tell-the-model-the-project-name.md`.
 
 mod adapter;
 #[cfg(test)]
@@ -12,6 +15,7 @@ mod contract;
 mod files;
 #[cfg(test)]
 mod fixture;
+mod instructions;
 mod limits;
 mod policy;
 mod registry;
@@ -22,6 +26,7 @@ use std::{path::PathBuf, sync::Arc};
 use sisifus_core::{PermissionPolicy, ToolSet};
 use sisifus_platform::ProjectRoot;
 
+pub use instructions::{Date, instructions};
 pub use policy::DenyAll;
 
 use crate::{
