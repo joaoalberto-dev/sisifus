@@ -9,9 +9,12 @@
 )]
 
 use std::{
+    collections::HashSet,
+    ffi::OsString,
     fs::{self, File},
     io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 use ignore::WalkBuilder;
@@ -35,6 +38,8 @@ pub(crate) enum FileError {
     Ignored { path: String },
     #[error("{path:?} is a directory. Use list_directory.")]
     Directory { path: String },
+    #[error("{path:?} is a file. Use read_file.")]
+    File { path: String },
     #[error("{path:?} is not a regular file")]
     NotAFile { path: String },
     #[error("{path:?} looks binary and cannot be read as text")]
@@ -137,6 +142,109 @@ impl ProjectFiles {
         })
     }
 
+    /// The entries of one directory that the model asked for, without sensitive and ignored
+    /// ones, which are counted. Stops at the time limit with what it found.
+    pub(crate) fn list(
+        &self,
+        requested: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Listing, FileError> {
+        let deadline = Instant::now() + self.limits.walk_time;
+        let directory = self.resolve(requested)?;
+        let shown = || directory.relative().to_owned();
+        let io_error = |source| FileError::Io {
+            path: shown(),
+            source,
+        };
+        let metadata = fs::metadata(directory.path()).map_err(io_error)?;
+        if metadata.is_file() {
+            return Err(FileError::File { path: shown() });
+        }
+        if !metadata.is_dir() {
+            return Err(FileError::NotAFile { path: shown() });
+        }
+
+        let visible = self.visible_children(&directory, cancel)?;
+        let mut listing = Listing::default();
+        for entry in fs::read_dir(directory.path()).map_err(io_error)? {
+            check(cancel)?;
+            if Instant::now() >= deadline {
+                listing.stopped = true;
+                break;
+            }
+            let entry = entry.map_err(io_error)?;
+            let name = entry.file_name();
+            let Some(text) = name.to_str() else {
+                listing.hidden.not_utf8 += 1;
+                continue;
+            };
+            let relative = if directory.relative().is_empty() {
+                text.to_owned()
+            } else {
+                format!("{}/{text}", directory.relative())
+            };
+            let in_sisifus = self
+                .protected
+                .iter()
+                .any(|dir| entry.path().starts_with(dir));
+            if in_sisifus || sensitive_reason(&relative).is_some() {
+                listing.hidden.protected += 1;
+                continue;
+            }
+            if !visible.contains(&name) {
+                listing.hidden.ignored += 1;
+                continue;
+            }
+            // Does not follow links: a link is listed as a link, whatever it points to.
+            let kind = match entry.file_type().map_err(io_error)? {
+                kind if kind.is_symlink() => EntryKind::Link,
+                kind if kind.is_dir() => EntryKind::Directory,
+                _ => EntryKind::File,
+            };
+            listing.entries.push(Entry {
+                name: text.to_owned(),
+                kind,
+            });
+        }
+        listing.entries.sort_by(|a, b| {
+            (a.kind != EntryKind::Directory, &a.name)
+                .cmp(&(b.kind != EntryKind::Directory, &b.name))
+        });
+        Ok(listing)
+    }
+
+    /// The names in `directory` that the ignore rules let a walk reach. The walk starts at
+    /// the root, like `is_visible`, and keeps only the ancestors of `directory` and its
+    /// children, so that a listing and a read always agree.
+    fn visible_children(
+        &self,
+        directory: &ProjectPath,
+        cancel: &CancellationToken,
+    ) -> Result<HashSet<OsString>, FileError> {
+        let target = directory.path().to_path_buf();
+        let depth = target
+            .strip_prefix(self.root.path())
+            .map_or(0, |relative| relative.components().count());
+        let keep = target.clone();
+        let mut names = HashSet::new();
+        let walk = self
+            .walker(self.root.path())
+            .max_depth(Some(depth + 1))
+            .filter_entry(move |entry| {
+                keep.starts_with(entry.path()) || entry.path().parent() == Some(keep.as_path())
+            })
+            .build();
+        for entry in walk.filter_map(Result::ok) {
+            check(cancel)?;
+            if entry.path().parent() == Some(target.as_path())
+                && let Some(name) = entry.path().file_name()
+            {
+                names.insert(name.to_os_string());
+            }
+        }
+        Ok(names)
+    }
+
     fn check_sensitive(&self, path: &ProjectPath) -> Result<(), FileError> {
         let protected = |reason| FileError::Protected {
             path: path.relative().to_owned(),
@@ -185,6 +293,58 @@ impl ProjectFiles {
             .follow_links(false)
             .sort_by_file_name(Ord::cmp);
         walker
+    }
+}
+
+/// The entries of one directory, directories first, then the rest, each group by name.
+#[derive(Debug, Default)]
+pub(crate) struct Listing {
+    pub(crate) entries: Vec<Entry>,
+    pub(crate) hidden: Hidden,
+    /// Whether the time limit ended the listing.
+    pub(crate) stopped: bool,
+}
+
+/// One entry of a directory.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Entry {
+    pub(crate) name: String,
+    pub(crate) kind: EntryKind,
+}
+
+/// What an entry is, without following links.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EntryKind {
+    Directory,
+    File,
+    Link,
+}
+
+/// Entries left out of a listing, by reason.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Hidden {
+    pub(crate) ignored: usize,
+    pub(crate) protected: usize,
+    pub(crate) not_utf8: usize,
+}
+
+impl Hidden {
+    /// The note that says what was left out, if anything was, such as `(14 entries hidden:
+    /// 12 ignored by .gitignore, 2 protected)`. A model that does not know `target/` exists
+    /// may conclude the project was never built.
+    pub(crate) fn note(&self) -> Option<String> {
+        let parts: Vec<String> = [
+            (self.ignored, "ignored by .gitignore"),
+            (self.protected, "protected"),
+            (self.not_utf8, "with a name that is not UTF-8"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, reason)| format!("{count} {reason}"))
+        .collect();
+        let total = self.ignored + self.protected + self.not_utf8;
+        let noun = if total == 1 { "entry" } else { "entries" };
+        (total > 0).then(|| format!("({total} {noun} hidden: {})", parts.join(", ")))
     }
 }
 

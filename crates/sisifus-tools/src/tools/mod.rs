@@ -1,6 +1,7 @@
 //! Every built-in tool, one per file. See `AGENTS.md` of this crate for how to add one.
 
 mod echo;
+mod list_directory;
 mod read_file;
 
 use crate::{ToolboxError, registry::ToolRegistry};
@@ -9,5 +10,6 @@ use crate::{ToolboxError, registry::ToolRegistry};
 pub(crate) fn register_all(registry: &mut ToolRegistry) -> Result<(), ToolboxError> {
     registry.add(echo::Echo)?;
     registry.add(read_file::ReadFile)?;
+    registry.add(list_directory::ListDirectory)?;
     Ok(())
 }

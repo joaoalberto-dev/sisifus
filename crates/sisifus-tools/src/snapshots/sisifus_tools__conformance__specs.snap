@@ -21,6 +21,24 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
     "name": "echo"
   },
   {
+    "description": "Lists one directory of the project, without descending into subdirectories. Directories end with `/`. Skips files ignored by .gitignore.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "default": null,
+          "description": "The directory, relative to the project root, such as `src`. Default: the root.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "list_directory"
+  },
+  {
     "description": "Reads a text file of the project. Returns numbered lines. For a long file, read it in parts with `offset` and `limit`.",
     "input_schema": {
       "additionalProperties": false,

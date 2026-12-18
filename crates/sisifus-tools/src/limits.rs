@@ -1,7 +1,9 @@
 //! The limits every tool keeps to. They are fixed in code, not configuration: the binaries
 //! never change them, and tests use smaller ones.
 
-/// Sizes that bound what a tool reads and returns.
+use std::time::Duration;
+
+/// Sizes and times that bound what a tool reads and returns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Limits {
     /// The largest result a tool may return, in bytes. About 8,000 tokens at the default,
@@ -17,6 +19,11 @@ pub(crate) struct Limits {
     pub(crate) line_chars: usize,
     /// How much of a file is read to decide whether it is binary.
     pub(crate) binary_probe_bytes: usize,
+    /// The most entries `list_directory` returns.
+    pub(crate) list_entries: usize,
+    /// How long a walk over the project may take. A walk that reaches it returns what it
+    /// found, with a note.
+    pub(crate) walk_time: Duration,
 }
 
 impl Default for Limits {
@@ -27,6 +34,8 @@ impl Default for Limits {
             read_lines: 2000,
             line_chars: 2000,
             binary_probe_bytes: 8 * 1024,
+            list_entries: 500,
+            walk_time: Duration::from_secs(30),
         }
     }
 }

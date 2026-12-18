@@ -74,24 +74,27 @@ fn assert_no_canary(name: &str, arguments: &Value, result: &Result<String, ToolE
     }
 }
 
-/// Each example of each tool that reads the project, with every string argument replaced
-/// by `value`.
+/// Each example of each tool that reads the project, with every string argument of its
+/// schema set to `value`, including optional ones that the example leaves out.
 fn with_strings(registry: &ToolRegistry, value: &str) -> Vec<(String, Value)> {
-    let reads_project: Vec<String> = registry
-        .entries()
-        .filter(|(_, entry)| entry.access == Access::ReadProject)
-        .map(|(name, _)| name.to_owned())
-        .collect();
     examples(registry)
         .into_iter()
-        .filter(|(name, _)| reads_project.contains(name))
         .filter_map(|(name, example)| {
+            let entry = registry.entries().find(|(n, _)| *n == name)?.1;
+            if entry.access != Access::ReadProject {
+                return None;
+            }
             let Value::Object(mut fields) = example else {
                 return None;
             };
-            for field in fields.values_mut() {
-                if field.is_string() {
-                    *field = json!(value);
+            let schema = entry.tool.spec().input_schema;
+            for (field, property) in schema["properties"].as_object()? {
+                let is_string = property["type"] == "string"
+                    || property["type"]
+                        .as_array()
+                        .is_some_and(|types| types.contains(&json!("string")));
+                if is_string {
+                    fields.insert(field.clone(), json!(value));
                 }
             }
             Some((name, Value::Object(fields)))
@@ -377,7 +380,17 @@ fn escapes_are_refused() {
 #[test]
 fn root_scope_never_leaks() {
     let (_fixture, registry) = registry();
-    for value in ["", ".", "CANARY", "*", "**"] {
+    for value in [
+        "",
+        ".",
+        "CANARY",
+        "*",
+        "**",
+        "local",
+        "link-outside",
+        "link-ignored",
+        ".git",
+    ] {
         for (name, arguments) in with_strings(&registry, value) {
             let result = run(&registry, &name, arguments.clone());
             assert_no_canary(&name, &arguments, &result);

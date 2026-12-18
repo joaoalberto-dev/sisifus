@@ -138,7 +138,7 @@ Every call goes through a `PermissionPolicy`, and the default policy denies ever
 from one call, `sisifus_tools::toolbox`, and name no tool. Each tool declares an access level, and
 the policy allows a call only if that level is granted: today `Pure`, for tools that compute from
 their arguments, such as `echo`, and `ReadProject`, for tools that read the project, such as
-`read_file` ([ADR 0012](docs/adr/0012-tool-contract.md)). A clippy configuration keeps the code of
+`read_file` and `list_directory` ([ADR 0012](docs/adr/0012-tool-contract.md)). A clippy configuration keeps the code of
 `sisifus-tools` from reaching the disk, processes or the network except through `ProjectFiles`,
 which reads only inside the project root and refuses sensitive files, such as `.env` and keys, and
 files that `.gitignore` excludes ([ADR 0013](docs/adr/0013-project-root.md)). A session without a
