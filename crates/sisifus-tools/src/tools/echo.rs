@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::contract::{Access, BuiltinTool, ToolContext, ToolError};
+use crate::contract::{BuiltinTool, Pure, ToolContext, ToolError};
 
 /// A tool without side effects that returns its input. It exists to exercise the turn loop.
 pub(crate) struct Echo;
@@ -16,17 +16,19 @@ pub(crate) struct Arguments {
 impl BuiltinTool for Echo {
     const NAME: &'static str = "echo";
     const DESCRIPTION: &'static str = "Returns the given text unchanged.";
-    const ACCESS: Access = Access::Pure;
+    type Level = Pure;
     type Arguments = Arguments;
     const EXAMPLES: &'static [&'static str] = &[r#"{"text": "hi"}"#];
 
-    async fn run(&self, arguments: Arguments, _: &ToolContext) -> Result<String, ToolError> {
+    async fn run(&self, arguments: Arguments, _: &ToolContext<Pure>) -> Result<String, ToolError> {
         Ok(arguments.text)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use futures::executor::block_on;
 
     use super::*;
@@ -34,7 +36,7 @@ mod tests {
     #[test]
     fn returns_the_text() {
         let arguments = Arguments { text: "hi".into() };
-        let result = block_on(Echo.run(arguments, &ToolContext::default()));
+        let result = block_on(Echo.run(arguments, &ToolContext::new(Arc::default())));
         assert_eq!(result, Ok("hi".into()));
     }
 }

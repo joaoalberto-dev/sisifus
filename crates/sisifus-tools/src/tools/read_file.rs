@@ -2,7 +2,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::{
-    contract::{Access, BuiltinTool, ToolContext, ToolError},
+    contract::{BuiltinTool, ReadProject, ToolContext, ToolError},
     files::Output,
 };
 
@@ -28,14 +28,18 @@ impl BuiltinTool for ReadFile {
     const NAME: &'static str = "read_file";
     const DESCRIPTION: &'static str = "Reads a text file of the project. Returns numbered lines. \
         For a long file, read it in parts with `offset` and `limit`.";
-    const ACCESS: Access = Access::ReadProject;
+    type Level = ReadProject;
     type Arguments = Arguments;
     const EXAMPLES: &'static [&'static str] = &[
         r#"{"path": "README.md"}"#,
         r#"{"path": "src/main.rs", "offset": 1, "limit": 10}"#,
     ];
 
-    async fn run(&self, arguments: Arguments, context: &ToolContext) -> Result<String, ToolError> {
+    async fn run(
+        &self,
+        arguments: Arguments,
+        context: &ToolContext<ReadProject>,
+    ) -> Result<String, ToolError> {
         let limits = context.limits().clone();
         let first = arguments.offset.unwrap_or(1);
         let count = arguments.limit.unwrap_or(limits.read_lines);

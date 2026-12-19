@@ -3,6 +3,12 @@
 - Status: Accepted
 - Date: 2026-12-18
 
+Note, 2026-12-19: the context type per access level, listed below as an alternative for later, now
+exists (plan 0004, step 4). A tool declares `type Level`, a marker type such as `Pure` or
+`ReadProject`, instead of `const ACCESS`, and receives a `ToolContext<Level>`. Only
+`ToolContext<ReadProject>` can read files. The paragraph on how the level is kept is corrected
+below.
+
 ## Context
 
 Sisifus will gain many tools: reading files first, then editing them and running commands. Each one
@@ -51,14 +57,17 @@ levels. An unknown name is denied, and a new level is denied until it is added t
 purpose. The rest of ADR 0005 stands: deny is the default, every call goes through the loop, and
 registering a tool grants nothing that was not granted to its level.
 
-**The level is declared, and kept by review and a lint.** `ToolContext` offers only reading, through
-`ProjectFiles`, and nothing in it writes. `crates/sisifus-tools/clippy.toml` lists in
+**The level is declared, and kept by the types, review and a lint.** A tool receives a
+`ToolContext` of the level it declares, and only `ToolContext<ReadProject>` reads, through
+`ProjectFiles`. Nothing in it writes. `crates/sisifus-tools/clippy.toml` lists in
 `disallowed-types` and `disallowed-methods` the types and functions of `std::fs`, `tokio::fs`,
 processes, the network and `ignore`'s walkers, so that CI fails if code in the crate reaches the disk
 any other way. Only `files.rs` and the test fixture carry an `#![expect]` for these lints. Clippy
-resolves paths, so imports such as `use std::{fs}` and re-exports are caught. The types do not stop a
-`Pure` tool from reading through the context; while both levels are granted, that changes nothing. The
-plan that adds writing must give the writer only to tools of a writing level.
+resolves paths, so imports such as `use std::{fs}` and re-exports are caught. A `Pure` tool cannot
+read through its context, because `ToolContext<Pure>` has no method for it. No test checks that this
+does not compile: a `compile_fail` doctest cannot reach the crate's private items, and `trybuild`
+would be a new dependency. What a tool declares as its level is checked in review. The plan that adds
+writing must give the writer only to tools of a writing level.
 
 **Every tool gets the same tests.** `conformance.rs` runs over every registered tool: valid and unique
 names, closed schemas with descriptions, examples that parse and run, invalid and extra arguments,

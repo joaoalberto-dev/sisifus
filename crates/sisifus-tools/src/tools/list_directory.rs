@@ -2,7 +2,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::{
-    contract::{Access, BuiltinTool, ToolContext, ToolError},
+    contract::{BuiltinTool, ReadProject, ToolContext, ToolError},
     files::{EntryKind, Output},
 };
 
@@ -21,11 +21,15 @@ impl BuiltinTool for ListDirectory {
     const NAME: &'static str = "list_directory";
     const DESCRIPTION: &'static str = "Lists one directory of the project, without descending \
         into subdirectories. Directories end with `/`. Skips files ignored by .gitignore.";
-    const ACCESS: Access = Access::ReadProject;
+    type Level = ReadProject;
     type Arguments = Arguments;
     const EXAMPLES: &'static [&'static str] = &[r#"{}"#, r#"{"path": "src"}"#];
 
-    async fn run(&self, arguments: Arguments, context: &ToolContext) -> Result<String, ToolError> {
+    async fn run(
+        &self,
+        arguments: Arguments,
+        context: &ToolContext<ReadProject>,
+    ) -> Result<String, ToolError> {
         let limits = context.limits().clone();
         let path = arguments.path.unwrap_or_default();
         context

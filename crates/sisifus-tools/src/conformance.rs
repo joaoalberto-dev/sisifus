@@ -36,7 +36,7 @@ pub(crate) fn block_on<T>(future: impl Future<Output = T>) -> T {
 /// Waits up to one second for every piece of blocking work to end.
 pub(crate) fn wait_until_idle(registry: &ToolRegistry) {
     let deadline = Instant::now() + Duration::from_secs(1);
-    while registry.context().running() > 0 {
+    while registry.shared().running() > 0 {
         assert!(
             Instant::now() < deadline,
             "blocking work still runs after one second"

@@ -7,17 +7,17 @@ use futures::future::BoxFuture;
 use schemars::generate::SchemaSettings;
 use sisifus_core::{Tool, ToolSpec};
 
-use crate::contract::{BuiltinTool, ToolContext, ToolError};
+use crate::contract::{BuiltinTool, Shared, ToolContext, ToolError};
 
-/// A built-in tool with its spec, generated once, and the context it runs with.
-pub(crate) struct Registered<T> {
+/// A built-in tool with its spec, generated once, and the context of its level.
+pub(crate) struct Registered<T: BuiltinTool> {
     tool: T,
     spec: ToolSpec,
-    context: Arc<ToolContext>,
+    context: ToolContext<T::Level>,
 }
 
 impl<T: BuiltinTool> Registered<T> {
-    pub(crate) fn new(tool: T, context: Arc<ToolContext>) -> Self {
+    pub(crate) fn new(tool: T, shared: Arc<Shared>) -> Self {
         let spec = ToolSpec {
             name: T::NAME.into(),
             description: T::DESCRIPTION.into(),
@@ -26,7 +26,7 @@ impl<T: BuiltinTool> Registered<T> {
         Self {
             tool,
             spec,
-            context,
+            context: ToolContext::new(shared),
         }
     }
 }
