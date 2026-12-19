@@ -20,7 +20,7 @@ use std::{
 
 use globset::{GlobBuilder, GlobMatcher};
 use ignore::WalkBuilder;
-use sisifus_platform::{PathError, ProjectPath, ProjectRoot};
+use sisifus_platform::{PathError, ProjectPath, ProjectRoot, canonical_or_given};
 use tokio_util::sync::CancellationToken;
 
 use crate::{contract::ToolError, limits::Limits};
@@ -62,7 +62,8 @@ impl From<FileError> for ToolError {
 #[derive(Debug)]
 pub(crate) struct ProjectFiles {
     root: ProjectRoot,
-    /// The directories of Sisifus, canonical when they exist.
+    /// The directories of Sisifus: canonical, or, for one that does not exist yet, its
+    /// deepest existing ancestor canonical, followed by the rest.
     protected: Vec<PathBuf>,
     /// Whether the user's global Git ignore file applies. Off in tests, so that they do not
     /// depend on the machine.
@@ -77,9 +78,11 @@ impl ProjectFiles {
         global_ignore: bool,
         limits: Limits,
     ) -> Self {
+        // A directory that does not exist yet must still compare equal to the canonical paths
+        // under it once it is created, so its existing ancestors are canonicalized too.
         let protected = protected
             .iter()
-            .map(|path| fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
+            .map(|path| canonical_or_given(path))
             .collect();
         Self {
             root,
@@ -795,6 +798,27 @@ mod tests {
         let fixture = Fixture::new().unwrap();
         fixture.write("app-data/config.toml", b"x").unwrap();
         let files = files(&fixture);
+        assert_eq!(
+            refusal(&files, "app-data/config.toml"),
+            r#""app-data/config.toml" is protected: it belongs to Sisifus"#
+        );
+    }
+
+    #[test]
+    fn a_directory_of_sisifus_created_later_is_refused() {
+        let fixture = Fixture::new().unwrap();
+        let environment = fixture.environment(Limits::default()).unwrap();
+        // Not canonical, like a temporary directory under `/var` on macOS, and missing when
+        // the files are built, like the data directory on a first run.
+        let protected = fixture.project().join("src").join("..").join("app-data");
+        let files = ProjectFiles::new(
+            environment.project.unwrap(),
+            &[protected],
+            false,
+            Limits::default(),
+        );
+        fixture.write("app-data/config.toml", b"x").unwrap();
+
         assert_eq!(
             refusal(&files, "app-data/config.toml"),
             r#""app-data/config.toml" is protected: it belongs to Sisifus"#

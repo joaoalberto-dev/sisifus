@@ -179,10 +179,7 @@ mod tests {
         assert_eq!(
             find(&fixture, json!({"pattern": "*", "path": "link-outside"}))
                 .map_err(|e| e.to_string()),
-            Err(
-                r#""link-outside" is outside the project. Tools can only read inside it."#
-                    .to_owned()
-            )
+            Err(r#""link-outside" is outside the project. Tools work only inside it."#.to_owned())
         );
     }
 
