@@ -19,6 +19,16 @@ pub struct ProjectPath {
     relative: String,
 }
 
+/// A path inside a [`ProjectRoot`] that did not exist when it was resolved: its deepest
+/// ancestor that exists, proved to be a directory inside the root, and the names after it.
+/// Nothing on the way has been created.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewPath {
+    parent: ProjectPath,
+    missing: Vec<String>,
+    relative: String,
+}
+
 /// Why a directory cannot be opened as a project root.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -56,10 +66,24 @@ pub enum PathError {
         inside: Option<String>,
     },
     /// The path leaves the root, through `..` or a link.
-    #[error("{requested:?} is outside the project. Tools can only read inside it.")]
+    #[error("{requested:?} is outside the project. Tools work only inside it.")]
     Outside {
         /// The path as the model wrote it.
         requested: String,
+    },
+    /// Something already exists at a path that was meant to be new.
+    #[error("{requested:?} already exists")]
+    Exists {
+        /// The path as the model wrote it.
+        requested: String,
+    },
+    /// A path that was meant to be new goes through a file, which cannot hold it.
+    #[error("{requested:?} cannot be created, because {file:?} is a file")]
+    NotADirectory {
+        /// The path as the model wrote it.
+        requested: String,
+        /// The file on the way, relative to the root.
+        file: String,
     },
     /// The path has a NUL byte, a `:`, or a name that ends with a dot or a space.
     #[error("{requested:?} is not a valid path in a project")]
@@ -100,7 +124,7 @@ pub enum PathError {
 fn absolute_message(requested: &str, inside: Option<&str>) -> String {
     match inside {
         Some(relative) => format!("use a path relative to the project root: {relative:?}"),
-        None => format!("{requested:?} is outside the project. Tools can only read inside it."),
+        None => format!("{requested:?} is outside the project. Tools work only inside it."),
     }
 }
 
@@ -204,6 +228,86 @@ impl ProjectRoot {
         self.confine(canonical, requested)
     }
 
+    /// Resolves a path that a model wrote for something that does not exist yet, with the
+    /// same checks on the text as [`resolve`](Self::resolve), and the same handling of the
+    /// [name](Self::name) of the root. The deepest ancestor that exists is canonicalized and
+    /// confined to the root; the names after it are returned as they were written.
+    ///
+    /// The result is only true when it is returned: whoever creates the missing names must
+    /// confine each one again after creating it.
+    ///
+    /// # Errors
+    ///
+    /// Fails on the checks on the text, if the deepest existing ancestor leaves the root or
+    /// is not a directory, or if the whole path already exists ([`PathError::Exists`]).
+    pub fn resolve_new(&self, requested: &str) -> Result<NewPath, PathError> {
+        let mut names = check_text(requested, || self.inside(requested))?;
+        if names
+            .first()
+            .is_some_and(|first| self.stands_for_root(first))
+        {
+            names.remove(0);
+        }
+        let io = |source| PathError::Io {
+            requested: requested.into(),
+            source,
+        };
+        // The deepest prefix that names an entry, link or not. The root itself always exists,
+        // so the loop ends at 0 at the latest.
+        let mut existing = 0;
+        for count in (0..=names.len()).rev() {
+            let mut path = self.path().to_path_buf();
+            path.extend(&names[..count]);
+            match fs::symlink_metadata(&path) {
+                Ok(_) => {
+                    existing = count;
+                    break;
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) => {}
+                Err(error) => return Err(io(error)),
+            }
+        }
+        let mut ancestor = self.path().to_path_buf();
+        ancestor.extend(&names[..existing]);
+        // A link that leads nowhere exists but cannot be canonicalized: it is reported as an
+        // error rather than followed, so that nothing is ever created through it.
+        let canonical = fs::canonicalize(&ancestor).map_err(io)?;
+        // Confined before anything else is said about it, so that an error never tells
+        // whether something exists outside the root.
+        let parent = self.confine(canonical, requested)?;
+        if existing == names.len() {
+            return Err(PathError::Exists {
+                requested: requested.into(),
+            });
+        }
+        if !fs::metadata(parent.path()).map_err(io)?.is_dir() {
+            return Err(PathError::NotADirectory {
+                requested: requested.into(),
+                file: parent.relative().to_owned(),
+            });
+        }
+        let missing: Vec<String> = names[existing..]
+            .iter()
+            .map(|&name| name.to_owned())
+            .collect();
+        let relative = parent
+            .relative()
+            .split('/')
+            .filter(|name| !name.is_empty())
+            .chain(missing.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join("/");
+        Ok(NewPath {
+            parent,
+            missing,
+            relative,
+        })
+    }
+
     /// Checks a path found while walking the root, such as a directory entry. A link is
     /// followed, and refused if it leads outside.
     ///
@@ -278,6 +382,25 @@ impl ProjectPath {
     }
 }
 
+impl NewPath {
+    /// The deepest ancestor that exists: a directory inside the root.
+    pub fn parent(&self) -> &ProjectPath {
+        &self.parent
+    }
+
+    /// The names after the [parent](Self::parent), in order. The last one is the file; any
+    /// other is a directory to create. Never empty.
+    pub fn missing(&self) -> &[String] {
+        &self.missing
+    }
+
+    /// The whole path relative to the root, with `/`: the parent as it is on disk, followed
+    /// by the missing names as they were written. The only form shown to a model.
+    pub fn relative(&self) -> &str {
+        &self.relative
+    }
+}
+
 /// Checks the rules for a project root. Takes plain paths, so that tests never depend on the
 /// real home directory. `app_dirs` are the directories of Sisifus; they need not exist.
 ///
@@ -308,8 +431,9 @@ pub fn check_root(
 }
 
 /// The canonical form of `path`, or, if it does not exist yet, the canonical form of its
-/// nearest existing ancestor followed by the rest.
-fn canonical_or_given(path: &Path) -> PathBuf {
+/// nearest existing ancestor followed by the rest. Use it to compare a directory that may not
+/// exist yet with canonical paths.
+pub fn canonical_or_given(path: &Path) -> PathBuf {
     for ancestor in path.ancestors() {
         if let Ok(canonical) = fs::canonicalize(ancestor) {
             return match path.strip_prefix(ancestor) {
@@ -457,6 +581,20 @@ mod tests {
 
         fn error(&self, requested: &str) -> PathError {
             match self.root.resolve(requested) {
+                Ok(path) => panic!("{requested:?} resolved to {:?}", path.relative()),
+                Err(error) => error,
+            }
+        }
+
+        fn new_path(&self, requested: &str) -> NewPath {
+            match self.root.resolve_new(requested) {
+                Ok(path) => path,
+                Err(error) => panic!("{requested:?}: {error}"),
+            }
+        }
+
+        fn new_error(&self, requested: &str) -> PathError {
+            match self.root.resolve_new(requested) {
                 Ok(path) => panic!("{requested:?} resolved to {:?}", path.relative()),
                 Err(error) => error,
             }
@@ -691,6 +829,138 @@ mod tests {
                 "{requested:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_new_file_in_an_existing_directory() {
+        let fixture = Fixture::new();
+        let path = fixture.new_path("src/lib.rs");
+        assert_eq!(path.parent().relative(), "src");
+        assert_eq!(path.missing(), ["lib.rs"]);
+        assert_eq!(path.relative(), "src/lib.rs");
+        assert_eq!(
+            path.parent().path(),
+            fs::canonicalize(fixture.project().join("src")).unwrap()
+        );
+
+        let path = fixture.new_path(r"notes.md");
+        assert_eq!(path.parent().relative(), "");
+        assert_eq!(path.missing(), ["notes.md"]);
+        assert_eq!(path.relative(), "notes.md");
+
+        // A link inside is followed, and the path is named as it is on disk.
+        let path = fixture.new_path("src-link/lib.rs");
+        assert_eq!(path.parent().relative(), "src");
+        assert_eq!(path.relative(), "src/lib.rs");
+    }
+
+    #[test]
+    fn a_new_file_in_missing_directories() {
+        let fixture = Fixture::new();
+        let path = fixture.new_path(r"src\parser\tokens\mod.rs");
+        assert_eq!(path.parent().relative(), "src");
+        assert_eq!(path.missing(), ["parser", "tokens", "mod.rs"]);
+        assert_eq!(path.relative(), "src/parser/tokens/mod.rs");
+
+        let path = fixture.new_path("./docs//notes.md");
+        assert_eq!(path.parent().relative(), "");
+        assert_eq!(path.missing(), ["docs", "notes.md"]);
+        assert_eq!(path.relative(), "docs/notes.md");
+    }
+
+    #[test]
+    fn a_new_path_must_not_exist() {
+        let fixture = Fixture::new();
+        for requested in [
+            "README.md",
+            "src",
+            "src/main.rs",
+            "src-link/main.rs",
+            "",
+            ".",
+            "project",
+        ] {
+            let error = fixture.new_error(requested);
+            assert!(
+                matches!(error, PathError::Exists { .. }),
+                "{requested:?}: {error:?}"
+            );
+        }
+        assert_eq!(
+            fixture.new_error("src/main.rs").to_string(),
+            r#""src/main.rs" already exists"#
+        );
+    }
+
+    #[test]
+    fn a_new_path_needs_a_directory_above_it() {
+        let fixture = Fixture::new();
+        let error = fixture.new_error("src/main.rs/x");
+        assert!(
+            matches!(&error, PathError::NotADirectory { file, .. } if file == "src/main.rs"),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            r#""src/main.rs/x" cannot be created, because "src/main.rs" is a file"#
+        );
+    }
+
+    #[test]
+    fn a_new_path_has_the_checks_on_the_text() {
+        let fixture = Fixture::new();
+        for requested in ["../new.txt", "src/../new.txt", "new/../../x"] {
+            let error = fixture.new_error(requested);
+            assert!(
+                matches!(error, PathError::Outside { .. }),
+                "{requested:?}: {error:?}"
+            );
+        }
+        for requested in ["/tmp/new.txt", r"C:\new.txt", r"\\server\share\new.txt"] {
+            let error = fixture.new_error(requested);
+            assert!(
+                matches!(error, PathError::Absolute { .. }),
+                "{requested:?}: {error:?}"
+            );
+        }
+        // In a part that does not exist yet.
+        for requested in ["new/dir./x.txt", "new/a:b.txt", "new/x.txt "] {
+            let error = fixture.new_error(requested);
+            assert!(
+                matches!(error, PathError::Invalid { .. }),
+                "{requested:?}: {error:?}"
+            );
+        }
+        assert!(matches!(
+            fixture.new_error("new/con.txt"),
+            PathError::ReservedName { .. }
+        ));
+    }
+
+    #[test]
+    fn a_new_path_through_a_link_out_is_refused() {
+        let fixture = Fixture::new();
+        for requested in ["out/new.txt", "out/new/deeper.txt", "out/secret.txt"] {
+            let error = fixture.new_error(requested);
+            assert!(
+                matches!(error, PathError::Outside { .. }),
+                "{requested:?}: {error:?}"
+            );
+            assert!(!error.to_string().contains("outside/"));
+        }
+    }
+
+    #[test]
+    fn a_new_path_may_start_with_the_name_of_the_project() {
+        let fixture = Fixture::new();
+        let path = fixture.new_path("project/src/new.rs");
+        assert_eq!(path.relative(), "src/new.rs");
+        assert_eq!(path.missing(), ["new.rs"]);
+        // Errors show what the model wrote.
+        assert_eq!(
+            fixture.new_error("project/README.md").to_string(),
+            r#""project/README.md" already exists"#
+        );
     }
 
     #[test]

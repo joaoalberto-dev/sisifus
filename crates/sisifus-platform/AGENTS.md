@@ -24,6 +24,10 @@ which turns a path written by a model into a path on disk only if it stays insid
   system, so that a test on Linux proves the Windows rules too. Never index that text by bytes: a
   model can send any character. Never look up a network path (`\\server\share`): on Windows,
   only looking it up may send the credentials of the user to the server.
+- `ProjectRoot::resolve_new` resolves a path that does not exist yet, for a file to create. It
+  confines only the deepest ancestor that exists, and returns the missing names as a `NewPath`.
+  That is true only when it returns, so whoever creates the missing directories confines each
+  one again after creating it.
 - A path may start with `ProjectRoot::name`, which a model is told (ADR 0014). It stands for the root
   only when the root holds no entry with that name, so that a path that worked keeps its meaning.
 - Error messages for a model never contain an absolute path it did not write.
