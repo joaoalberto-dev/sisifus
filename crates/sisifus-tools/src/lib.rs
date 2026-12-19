@@ -30,7 +30,7 @@ pub use instructions::{Date, instructions};
 pub use policy::DenyAll;
 
 use crate::{
-    contract::ToolContext, files::ProjectFiles, limits::Limits, policy::AccessPolicy,
+    contract::Shared, files::ProjectFiles, limits::Limits, policy::AccessPolicy,
     registry::ToolRegistry,
 };
 
@@ -122,7 +122,7 @@ fn registry(environment: ToolEnvironment) -> Result<ToolRegistry, ToolboxError> 
             environment.limits.clone(),
         )
     });
-    let mut registry = ToolRegistry::new(ToolContext::new(environment.limits, files));
+    let mut registry = ToolRegistry::new(Shared::new(environment.limits, files));
     tools::register_all(&mut registry)?;
     Ok(registry)
 }

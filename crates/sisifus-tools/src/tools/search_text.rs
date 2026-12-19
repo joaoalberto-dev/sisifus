@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::{
-    contract::{Access, BuiltinTool, ToolContext, ToolError},
+    contract::{BuiltinTool, ReadProject, ToolContext, ToolError},
     files::{Glob, Output},
     limits::Limits,
 };
@@ -39,14 +39,18 @@ impl BuiltinTool for SearchText {
     const DESCRIPTION: &'static str = "Searches the text files of the project for a regular \
         expression (Rust syntax, like ripgrep). Returns matching lines with their path and \
         number. Skips ignored, binary and very large files.";
-    const ACCESS: Access = Access::ReadProject;
+    type Level = ReadProject;
     type Arguments = Arguments;
     const EXAMPLES: &'static [&'static str] = &[
         r#"{"pattern": "fn main"}"#,
         r#"{"pattern": "todo!(", "literal": true, "case_sensitive": false, "path": "src", "glob": "*.rs"}"#,
     ];
 
-    async fn run(&self, arguments: Arguments, context: &ToolContext) -> Result<String, ToolError> {
+    async fn run(
+        &self,
+        arguments: Arguments,
+        context: &ToolContext<ReadProject>,
+    ) -> Result<String, ToolError> {
         let limits = context.limits().clone();
         let regex = compile(&arguments, &limits)?;
         let glob = arguments.glob.as_deref().map(Glob::new).transpose()?;

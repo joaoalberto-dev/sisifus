@@ -15,7 +15,7 @@ files, `docs/adr/0013-project-root.md`.
 
 | File | What it holds |
 | --- | --- |
-| `contract.rs` | `BuiltinTool`, what a tool declares; `Access`, its level; `ToolContext`, all it receives. |
+| `contract.rs` | `BuiltinTool`, what a tool declares; `Access`, its level, and `Level`, the same as a marker type (`Pure`, `ReadProject`); `ToolContext<Level>`, all it receives. |
 | `adapter.rs` | Turns a `BuiltinTool` into the core `Tool`: generates the schema, parses the arguments, cuts the result. |
 | `registry.rs` | `ToolRegistry`: checks names and schemas, rejects duplicates. |
 | `policy.rs` | `AccessPolicy`, and `GRANTED`, the levels allowed by default. `DenyAll`. |
@@ -28,7 +28,8 @@ files, `docs/adr/0013-project-root.md`.
 
 ## Adding a tool
 
-1. Create `src/tools/<name>.rs` with a unit struct that implements `BuiltinTool`, and an arguments
+1. Create `src/tools/<name>.rs` with a unit struct that implements `BuiltinTool`, with
+   `type Level` set to the marker of what it does (`Pure` or `ReadProject`), and an arguments
    struct with `#[derive(Deserialize, JsonSchema)]`, `#[serde(deny_unknown_fields)]` and a doc
    comment on every field: the comment is what the model reads. Wrap it freely: the adapter joins
    its lines, and keeps blank lines between paragraphs. `tools/echo.rs` is the smallest example.
@@ -49,8 +50,8 @@ That is all: no binary, no policy and no document changes. A tool of a level tha
 - A tool does not check permission itself. The session asks the policy first. See
   `docs/adr/0005-tool-permissions.md`.
 - A tool reaches nothing except through its `ToolContext`. Files come from
-  `context.blocking(|files, cancel| …)`, which runs off tokio's worker threads and cancels the work
-  when the call is dropped. `clippy.toml` in this crate forbids the file system, processes and the
+  `context.blocking(|files, cancel| …)`, which only `ToolContext<ReadProject>` has. It runs off
+  tokio's worker threads and cancels the work when the call is dropped. `clippy.toml` in this crate forbids the file system, processes and the
   network; CI fails if code here uses them directly. Only `files.rs` and `fixture.rs` carry an
   `#[expect]` for those lints. If a tool needs something `ProjectFiles` does not offer, add it there,
   with its tests.
@@ -60,7 +61,10 @@ That is all: no binary, no policy and no document changes. A tool of a level tha
 - A tool is cancelled by dropping its future, so it must release everything on drop.
 - Return errors that help the model correct its request, without secrets or absolute paths in
   them.
-- `ACCESS` is a promise checked in review: declare the level of what the tool actually does.
+- `Level` is a promise checked by the types and in review: declare the level of what the tool
+  actually does. A lower level gets a context without the methods it would need. No test checks that
+  such a tool does not compile, as `contract.rs` explains, so review the `type Level` of every new
+  tool.
 
 ## Tests
 

@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::{
-    contract::{Access, BuiltinTool, ToolContext, ToolError},
+    contract::{BuiltinTool, ReadProject, ToolContext, ToolError},
     files::{Glob, Output},
 };
 
@@ -27,14 +27,18 @@ impl BuiltinTool for FindFiles {
     const NAME: &'static str = "find_files";
     const DESCRIPTION: &'static str = "Finds files whose path matches a glob pattern, such as \
         `*.rs` or `src/**/test_*.py`. Skips files ignored by .gitignore.";
-    const ACCESS: Access = Access::ReadProject;
+    type Level = ReadProject;
     type Arguments = Arguments;
     const EXAMPLES: &'static [&'static str] = &[
         r#"{"pattern": "*.rs"}"#,
         r#"{"pattern": "**/*.md", "path": "docs"}"#,
     ];
 
-    async fn run(&self, arguments: Arguments, context: &ToolContext) -> Result<String, ToolError> {
+    async fn run(
+        &self,
+        arguments: Arguments,
+        context: &ToolContext<ReadProject>,
+    ) -> Result<String, ToolError> {
         let limits = context.limits().clone();
         let glob = Glob::new(&arguments.pattern)?;
         let path = arguments.path.unwrap_or_default();

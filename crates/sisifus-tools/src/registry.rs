@@ -5,7 +5,7 @@ use sisifus_core::{Tool, ToolSet, ToolSpec};
 use crate::{
     ToolboxError,
     adapter::Registered,
-    contract::{Access, BuiltinTool, ToolContext},
+    contract::{Access, BuiltinTool, Level, Shared},
 };
 
 /// The longest name a tool may have. Chat Completions services accept 64 characters.
@@ -27,14 +27,15 @@ pub(crate) struct Entry {
 /// Being registered makes a tool visible to the model. It does not allow it to run: that
 /// is up to the permission policy.
 pub(crate) struct ToolRegistry {
-    context: Arc<ToolContext>,
+    /// What every tool shares. Each tool receives a context of its own level on it.
+    shared: Arc<Shared>,
     entries: BTreeMap<String, Entry>,
 }
 
 impl ToolRegistry {
-    pub(crate) fn new(context: ToolContext) -> Self {
+    pub(crate) fn new(shared: Shared) -> Self {
         Self {
-            context: Arc::new(context),
+            shared: Arc::new(shared),
             entries: BTreeMap::new(),
         }
     }
@@ -49,10 +50,11 @@ impl ToolRegistry {
             return Err(ToolboxError::InvalidName(T::NAME.into()));
         }
         // A tool that could only fail is not offered to the model.
-        if T::ACCESS == Access::ReadProject && !self.context.has_project() {
+        let access = <T::Level as Level>::ACCESS;
+        if access == Access::ReadProject && !self.shared.has_project() {
             return Ok(());
         }
-        let tool = Registered::new(tool, Arc::clone(&self.context));
+        let tool = Registered::new(tool, Arc::clone(&self.shared));
         let schema = tool.spec().input_schema;
         if schema.get("type").and_then(serde_json::Value::as_str) != Some("object") {
             return Err(ToolboxError::InvalidSchema {
@@ -67,7 +69,7 @@ impl ToolRegistry {
             T::NAME.into(),
             Entry {
                 tool: Arc::new(tool),
-                access: T::ACCESS,
+                access,
                 examples: T::EXAMPLES,
             },
         );
@@ -75,8 +77,8 @@ impl ToolRegistry {
     }
 
     #[cfg(test)]
-    pub(crate) fn context(&self) -> &ToolContext {
-        &self.context
+    pub(crate) fn shared(&self) -> &Shared {
+        &self.shared
     }
 
     pub(crate) fn entries(&self) -> impl Iterator<Item = (&str, &Entry)> {
@@ -113,7 +115,7 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
-    use crate::contract::ToolError;
+    use crate::contract::{Pure, ToolContext, ToolError};
 
     /// A tool whose name and arguments the tests choose.
     struct Named<const N: usize>;
@@ -127,11 +129,15 @@ mod tests {
             impl BuiltinTool for Named<$n> {
                 const NAME: &'static str = $name;
                 const DESCRIPTION: &'static str = "A tool for tests.";
-                const ACCESS: Access = Access::Pure;
+                type Level = Pure;
                 type Arguments = NoArguments;
                 const EXAMPLES: &'static [&'static str] = &["{}"];
 
-                async fn run(&self, _: NoArguments, _: &ToolContext) -> Result<String, ToolError> {
+                async fn run(
+                    &self,
+                    _: NoArguments,
+                    _: &ToolContext<Pure>,
+                ) -> Result<String, ToolError> {
                     Ok(String::new())
                 }
             }
@@ -150,17 +156,17 @@ mod tests {
     impl BuiltinTool for Scalar {
         const NAME: &'static str = "scalar";
         const DESCRIPTION: &'static str = "A tool for tests.";
-        const ACCESS: Access = Access::Pure;
+        type Level = Pure;
         type Arguments = String;
         const EXAMPLES: &'static [&'static str] = &[r#""x""#];
 
-        async fn run(&self, _: String, _: &ToolContext) -> Result<String, ToolError> {
+        async fn run(&self, _: String, _: &ToolContext<Pure>) -> Result<String, ToolError> {
             Ok(String::new())
         }
     }
 
     fn registry() -> ToolRegistry {
-        ToolRegistry::new(ToolContext::default())
+        ToolRegistry::new(Shared::default())
     }
 
     #[test]
