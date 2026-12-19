@@ -43,7 +43,7 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
     "name": "echo"
   },
   {
-    "description": "Replaces one piece of text in a file of the project. Read the file first, and copy `old_text` exactly as it is. The user sees each edit and must approve it, and may refuse it.",
+    "description": "Replaces one piece of text in a file of the project. Read the file first. Copy `old_text` exactly from it, and keep it to the few lines you change. To add lines, use as `old_text` the line next to where they go, and repeat it in `new_text`. The user sees each edit and must approve it, and may refuse it.",
     "input_schema": {
       "additionalProperties": false,
       "properties": {
@@ -52,7 +52,7 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
           "type": "string"
         },
         "old_text": {
-          "description": "The exact text to replace, as it is in the file now. It must occur exactly once: include enough surrounding lines to make it unique.",
+          "description": "The text to replace, copied exactly from the file as it is now: never shortened, and never abbreviated with `...`. Keep it short: only the lines you change, and a line around them only if it is needed to make the text occur exactly once.",
           "type": "string"
         },
         "path": {
