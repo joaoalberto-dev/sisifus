@@ -38,19 +38,26 @@ impl<T: BuiltinTool> Tool for Registered<T> {
 
     fn execute(&self, arguments: serde_json::Value) -> BoxFuture<'_, Result<String, ToolError>> {
         Box::pin(async move {
-            // The schema promises an object. Without this check, `serde` would also build the
-            // arguments from an array, such as `[]` for a struct whose fields are optional.
-            if !arguments.is_object() {
-                return Err(ToolError::InvalidArguments(
-                    "the arguments must be a JSON object".into(),
-                ));
-            }
-            let arguments = serde_json::from_value::<T::Arguments>(arguments)
-                .map_err(|error| ToolError::InvalidArguments(error.to_string()))?;
+            let arguments = parse::<T::Arguments>(arguments)?;
             let output = self.tool.run(arguments, &self.context).await?;
             Ok(cut(output, self.context.limits().max_output_bytes))
         })
     }
+}
+
+/// Parses the arguments of a call, for running the tool and for proposing its change.
+pub(crate) fn parse<A: serde::de::DeserializeOwned>(
+    arguments: serde_json::Value,
+) -> Result<A, ToolError> {
+    // The schema promises an object. Without this check, `serde` would also build the
+    // arguments from an array, such as `[]` for a struct whose fields are optional.
+    if !arguments.is_object() {
+        return Err(ToolError::InvalidArguments(
+            "the arguments must be a JSON object".into(),
+        ));
+    }
+    serde_json::from_value::<A>(arguments)
+        .map_err(|error| ToolError::InvalidArguments(error.to_string()))
 }
 
 /// The JSON Schema of the arguments, as the model receives it.

@@ -7,7 +7,9 @@ Note, 2026-12-19: the context type per access level, listed below as an alternat
 exists (plan 0004, step 4). A tool declares `type Level`, a marker type such as `Pure` or
 `ReadProject`, instead of `const ACCESS`, and receives a `ToolContext<Level>`. Only
 `ToolContext<ReadProject>` can read files. The paragraph on how the level is kept is corrected
-below.
+below. Since plan 0004, step 6, the policy is `ToolPolicy`, and a writing level is asked, not
+granted: for each call to a `WriteProject` tool, the policy computes what the call would change
+and asks the user ([ADR 0015](0015-ask-before-writing.md)). `GRANTED` never lists it.
 
 ## Context
 

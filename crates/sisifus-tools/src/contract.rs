@@ -13,6 +13,7 @@ pub(crate) use sisifus_core::ToolError;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    approval::Proposal,
     files::{ProjectFiles, ProjectWriter},
     limits::Limits,
 };
@@ -26,13 +27,6 @@ pub(crate) enum Access {
     ReadProject,
     /// Creates and changes files inside the project root, through `ProjectWriter`. Never
     /// granted: every call is asked of the user (ADR 0015).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the first writing tool comes with plan 0004, step 7"
-        )
-    )]
     WriteProject,
 }
 
@@ -111,6 +105,22 @@ pub(crate) trait BuiltinTool: Send + Sync + 'static {
         arguments: Self::Arguments,
         context: &ToolContext<Self::Level>,
     ) -> impl Future<Output = Result<String, ToolError>> + Send;
+}
+
+/// A tool of level `WriteProject` describes the change a call would make, before the user is
+/// asked about it (ADR 0015). The policy calls `propose` and shows the result; `run` is called
+/// only if the user allows the call.
+///
+/// `propose` receives a context of level `ReadProject`, so it can read the files but never
+/// write them, and its work counts as running work.
+pub(crate) trait Proposes: BuiltinTool<Level = WriteProject> {
+    /// What a call with `arguments` would change, computed from the files as they are now. An
+    /// error refuses the call without asking anyone, and the model reads it.
+    fn propose(
+        &self,
+        arguments: &Self::Arguments,
+        context: &ToolContext<ReadProject>,
+    ) -> impl Future<Output = Result<Proposal, ToolError>> + Send;
 }
 
 /// What the tools of one session share: the limits, the files of the project and the count of

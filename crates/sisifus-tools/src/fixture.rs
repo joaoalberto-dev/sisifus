@@ -104,6 +104,7 @@ impl Fixture {
             protected: vec![self.project().join("app-data")],
             global_ignore: false,
             limits,
+            approver: None,
         })
     }
 }

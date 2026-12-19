@@ -1,14 +1,16 @@
 //! The tools a session can use and the policy that decides whether they may run.
 //!
-//! [`toolbox`] builds every built-in tool together with an access policy, from the same
-//! list, so that the two cannot disagree. A call runs only if the access level its tool
-//! declared is granted. [`DenyAll`] refuses everything. See
-//! `docs/adr/0012-tool-contract.md`.
+//! [`toolbox`] builds every built-in tool together with a policy, from the same list, so that
+//! the two cannot disagree. A call runs if the access level its tool declared is granted. A
+//! call to a tool that writes is shown to the user through the [`Approver`] of the binary, and
+//! runs only if the user allows it. [`DenyAll`] refuses everything. See
+//! `docs/adr/0012-tool-contract.md` and `docs/adr/0015-ask-before-writing.md`.
 //!
 //! [`instructions`] writes what the model reads before the conversation, which describes
 //! the world of the tools. See `docs/adr/0014-tell-the-model-the-project-name.md`.
 
 mod adapter;
+mod approval;
 #[cfg(test)]
 mod conformance;
 mod contract;
@@ -21,8 +23,9 @@ mod policy;
 mod registry;
 mod tools;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{fmt, path::PathBuf, sync::Arc};
 
+pub use approval::{Approval, Approver, Proposal, ProposalLine};
 use sisifus_core::{PermissionPolicy, ToolSet};
 use sisifus_platform::ProjectRoot;
 
@@ -30,20 +33,35 @@ pub use instructions::{Date, instructions};
 pub use policy::DenyAll;
 
 use crate::{
-    contract::Shared, files::ProjectFiles, limits::Limits, policy::AccessPolicy,
+    contract::Shared, files::ProjectFiles, limits::Limits, policy::ToolPolicy,
     registry::ToolRegistry,
 };
 
 /// What the binary knows and the tools need.
 ///
-/// The default has no project: the tools that read files are then not registered.
-#[derive(Debug)]
+/// The default has no project and no approver: the tools that read files and the tools that
+/// write them are then not registered.
 pub struct ToolEnvironment {
     project: Option<ProjectRoot>,
     protected: Vec<PathBuf>,
     /// Whether the user's global Git ignore file applies. Off only in tests.
     global_ignore: bool,
     limits: Limits,
+    /// Who answers before a tool writes. Without one, no tool writes.
+    approver: Option<Arc<dyn Approver>>,
+}
+
+impl fmt::Debug for ToolEnvironment {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ToolEnvironment")
+            .field("project", &self.project)
+            .field("protected", &self.protected)
+            .field("global_ignore", &self.global_ignore)
+            .field("limits", &self.limits)
+            .field("approver", &self.approver.is_some())
+            .finish()
+    }
 }
 
 impl ToolEnvironment {
@@ -56,7 +74,16 @@ impl ToolEnvironment {
             protected,
             global_ignore: true,
             limits: Limits::default(),
+            approver: None,
         }
+    }
+
+    /// Lets the tools that write be offered, asking `approver` before each call to them. Only
+    /// a binary that can show a change to the user and wait for the answer passes one.
+    #[must_use]
+    pub fn with_approver(mut self, approver: Arc<dyn Approver>) -> Self {
+        self.approver = Some(approver);
+        self
     }
 }
 
@@ -71,7 +98,8 @@ impl Default for ToolEnvironment {
 pub struct Toolbox {
     /// Every built-in tool.
     pub tools: Arc<dyn ToolSet>,
-    /// Allows a call when the access level of its tool is granted.
+    /// Allows a call when the access level of its tool is granted, and asks the user about a
+    /// call to a tool that writes.
     pub policy: Arc<dyn PermissionPolicy>,
 }
 
@@ -95,22 +123,37 @@ pub enum ToolboxError {
         /// What is wrong with the schema.
         reason: String,
     },
+    /// A tool that writes was registered without the description of its change that the user
+    /// is shown.
+    #[error("the tool `{0}` writes, so it must describe its change to the user")]
+    NoProposal(String),
 }
 
 /// Builds every built-in tool, and a policy that grants the access levels allowed by
-/// default.
+/// default and asks the approver of the environment before a tool writes.
 ///
 /// # Errors
 ///
 /// Fails if a built-in tool has an invalid or duplicate name, or a schema that is not an
 /// object. The tests of this crate make sure none does.
 pub fn toolbox(environment: ToolEnvironment) -> Result<Toolbox, ToolboxError> {
+    let approver = environment.approver.clone();
     let registry = registry(environment)?;
-    let policy = AccessPolicy::new(registry.entries().map(|(name, entry)| (name, entry.access)));
+    let policy = build_policy(&registry, approver);
     Ok(Toolbox {
         tools: Arc::new(registry),
         policy: Arc::new(policy),
     })
+}
+
+/// The policy for the tools of `registry`.
+fn build_policy(registry: &ToolRegistry, approver: Option<Arc<dyn Approver>>) -> ToolPolicy {
+    ToolPolicy::new(registry.entries().map(|(name, entry)| (name, entry.access))).asking(
+        registry
+            .entries()
+            .filter_map(|(name, entry)| Some((name, entry.propose.clone()?))),
+        approver,
+    )
 }
 
 fn registry(environment: ToolEnvironment) -> Result<ToolRegistry, ToolboxError> {
@@ -122,7 +165,8 @@ fn registry(environment: ToolEnvironment) -> Result<ToolRegistry, ToolboxError> 
             environment.limits.clone(),
         )
     });
-    let mut registry = ToolRegistry::new(Shared::new(environment.limits, files));
+    let can_ask = environment.approver.is_some();
+    let mut registry = ToolRegistry::new(Shared::new(environment.limits, files), can_ask);
     tools::register_all(&mut registry)?;
     Ok(registry)
 }

@@ -18,7 +18,8 @@ files, `docs/adr/0013-project-root.md`.
 | `contract.rs` | `BuiltinTool`, what a tool declares; `Access`, its level, and `Level`, the same as a marker type (`Pure`, `ReadProject`); `ToolContext<Level>`, all it receives. |
 | `adapter.rs` | Turns a `BuiltinTool` into the core `Tool`: generates the schema, parses the arguments, cuts the result. |
 | `registry.rs` | `ToolRegistry`: checks names and schemas, rejects duplicates. |
-| `policy.rs` | `AccessPolicy`, and `GRANTED`, the levels allowed by default. `DenyAll`. |
+| `approval.rs` | `Proposal`, what a writing tool would change, made safe to display; `Approver`, which each binary implements to ask the user. |
+| `policy.rs` | `ToolPolicy`: allows the levels in `GRANTED`, and asks the approver about each call to a `WriteProject` tool. `DenyAll`. |
 | `files.rs` | `ProjectFiles`, the only code that reaches the disk: the root, sensitive and ignored files, `TextFile`, and `Output`, which bounds every result. `ProjectWriter`, the only code that writes, and `find_edit`, which finds an edit for both the proposal and the write. |
 | `instructions.rs` | `instructions`, the text the model reads before the conversation (ADR 0014), and `Date`, a day in UTC. Its snapshots show the exact text. |
 | `limits.rs` | `Limits`: fixed sizes, smaller in tests. |
@@ -34,12 +35,19 @@ files, `docs/adr/0013-project-root.md`.
    comment on every field: the comment is what the model reads. Wrap it freely: the adapter joins
    its lines, and keeps blank lines between paragraphs. `tools/echo.rs` is the smallest example.
 2. In `src/tools/mod.rs`, add `mod <name>;` and one `registry.add(...)?;` line in `register_all`.
+
+A tool that writes has `type Level = WriteProject`, derives `Clone`, and also implements
+`Proposes`: `propose` computes, without writing, what a call would change, and the user sees it
+before `run` is called. It reads through `ToolContext<ReadProject>`, with the same checks that
+`run` applies, so that the user is only asked about a change that can be made. Register it with
+`registry.add_writing(...)?`; `registry.add` refuses it.
 3. Run `INSTA_UPDATE=always cargo nextest run -p sisifus-tools`, then read the diff of
    `src/snapshots/sisifus_tools__conformance__specs.snap`. It shows exactly what the model will be
    told.
 
-That is all: no binary, no policy and no document changes. A tool of a level that is not in
-`GRANTED` is registered and denied. Granting a new level is a separate decision, in review.
+That is all: no binary, no policy and no document changes. A tool of level `WriteProject` is
+registered only when the session has a project and an approver, and each call to it is asked of
+the user. Granting a new level is a separate decision, in review.
 
 ## Rules
 

@@ -146,7 +146,10 @@ the policy allows a call only if that level is granted: today `Pure`, for tools 
 their arguments, such as `echo`, and `ReadProject`, for tools that read the project, such as
 `read_file`, `list_directory`, `find_files` and `search_text` ([ADR 0012](docs/adr/0012-tool-contract.md)). A third level, `WriteProject`, for tools
 that create or change files, is never granted ([ADR 0015](docs/adr/0015-ask-before-writing.md)),
-and no tool has it yet. A tool receives a context of its level, and only the context of
+and no tool has it yet. For each call to such a tool, the policy asks the tool what the call would
+change, without writing, and shows that proposal to the user through the `Approver` of the binary.
+The call runs only if the user allows it, and the decision records who made it. A session without
+an approver does not offer these tools. A tool receives a context of its level, and only the context of
 `WriteProject` holds a `ProjectWriter`, the only code that writes. A clippy configuration keeps the
 code of `sisifus-tools` from reaching the disk, processes or the network except through
 `ProjectFiles`, which works only inside the project root and refuses sensitive files, such as
