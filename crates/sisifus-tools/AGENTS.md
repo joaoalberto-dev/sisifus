@@ -1,7 +1,8 @@
 # sisifus-tools
 
 The tools a session can use, and the policy that decides whether they may run. Today they are
-`echo`, `read_file`, `list_directory`, `find_files` and `search_text`. The binaries call `toolbox()`, which builds every tool and the policy from
+`echo`, `read_file`, `list_directory`, `find_files` and `search_text`, which read, and
+`edit_file` and `create_file`, which write after the user approves each call. The binaries call `toolbox()`, which builds every tool and the policy from
 one list, and never name a tool. The decisions are in `docs/adr/0012-tool-contract.md` and, for
 files, `docs/adr/0013-project-root.md`.
 
@@ -15,7 +16,7 @@ files, `docs/adr/0013-project-root.md`.
 
 | File | What it holds |
 | --- | --- |
-| `contract.rs` | `BuiltinTool`, what a tool declares; `Access`, its level, and `Level`, the same as a marker type (`Pure`, `ReadProject`); `ToolContext<Level>`, all it receives. |
+| `contract.rs` | `BuiltinTool`, what a tool declares; `Access`, its level, and `Level`, the same as a marker type (`Pure`, `ReadProject`, `WriteProject`); `Proposes`, what a writing tool adds; `ToolContext<Level>`, all it receives. |
 | `adapter.rs` | Turns a `BuiltinTool` into the core `Tool`: generates the schema, parses the arguments, cuts the result. |
 | `registry.rs` | `ToolRegistry`: checks names and schemas, rejects duplicates. |
 | `approval.rs` | `Proposal`, what a writing tool would change, made safe to display; `Approver`, which each binary implements to ask the user. |
@@ -25,7 +26,7 @@ files, `docs/adr/0013-project-root.md`.
 | `limits.rs` | `Limits`: fixed sizes, smaller in tests. |
 | `tools/` | One file per tool, and `register_all` in `mod.rs`. |
 | `conformance.rs` | Tests that run over every registered tool. |
-| `fixture.rs` | A project on disk for tests, with canaries that no tool may reveal. |
+| `fixture.rs` | A project on disk for tests, with canaries that no tool may reveal, `snapshot`, every file and its bytes, and `AllowAll`, an approver that allows every change. |
 
 ## Adding a tool
 
@@ -81,6 +82,9 @@ the user. Granting a new level is a separate decision, in review.
 examples, invalid and extra arguments, the size of its output and its permission. For tools that
 read the project it also tries escapes (`..`, absolute paths, links out, `.env`, ignored files),
 runs them on the whole root, and checks that a dropped call leaves no work running; none may
-reveal a canary of `fixture.rs`. It also checks that a path that starts with the name of the
-project, `project/` in the fixture, gives the same result as without it. A tool's own tests cover only its behavior, on the fixture. Test
+reveal a canary of `fixture.rs`. Tools that write get the same escapes, as every string argument
+and as the `path` of their examples, and after each refusal `Fixture::snapshot` must show that no
+file, inside or outside the project, was changed, added or removed. The fixture's environment has
+`AllowAll`, so that writing tools are registered. It also checks that a path that starts with the
+name of the project, `project/` in the fixture, gives the same result as without it. A tool's own tests cover only its behavior, on the fixture. Test
 the policy with names that almost match.

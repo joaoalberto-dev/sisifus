@@ -4,6 +4,28 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
 ---
 [
   {
+    "description": "Creates a new file of the project, with its content. It never replaces a file: to change one, use edit_file. The user sees each new file and must approve it, and may refuse it.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "description": "The whole content of the file.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The new file, relative to the project root, such as `docs/notes.md`. Missing directories are created.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "content"
+      ],
+      "type": "object"
+    },
+    "name": "create_file"
+  },
+  {
     "description": "Returns the given text unchanged.",
     "input_schema": {
       "additionalProperties": false,
@@ -19,6 +41,33 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
       "type": "object"
     },
     "name": "echo"
+  },
+  {
+    "description": "Replaces one piece of text in a file of the project. Read the file first, and copy `old_text` exactly as it is. The user sees each edit and must approve it, and may refuse it.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "new_text": {
+          "description": "The text to put in its place.",
+          "type": "string"
+        },
+        "old_text": {
+          "description": "The exact text to replace, as it is in the file now. It must occur exactly once: include enough surrounding lines to make it unique.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The file, relative to the project root, such as `src/main.rs`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "old_text",
+        "new_text"
+      ],
+      "type": "object"
+    },
+    "name": "edit_file"
   },
   {
     "description": "Finds files whose path matches a glob pattern, such as `*.rs` or `src/**/test_*.py`. Skips files ignored by .gitignore.",
