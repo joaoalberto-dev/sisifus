@@ -72,13 +72,6 @@ impl ToolRegistry {
     ///
     /// Without a project, or without an approver to answer, the tool is not registered: every
     /// call to it would be refused.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the first writing tool comes with plan 0004, step 7"
-        )
-    )]
     pub(crate) fn add_writing<T: Proposes + Clone>(&mut self, tool: T) -> Result<(), ToolboxError> {
         // Checked here too, so that a wrong name fails in every session, asked or not.
         if !is_valid_name(T::NAME) {

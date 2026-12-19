@@ -62,13 +62,6 @@ impl Level for ReadProject {
 ///
 /// Its field is private, so only this module can make a value of it, and `ProjectWriter::new`
 /// requires one: a tool of another level cannot build a writer from the files it reads.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the first writing tool comes with plan 0004, step 7"
-    )
-)]
 pub(crate) struct WriteProject(());
 
 impl Level for WriteProject {
@@ -211,22 +204,7 @@ impl ToolContext<ReadProject> {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the first writing tool comes with plan 0004, step 7"
-    )
-)]
 impl ToolContext<WriteProject> {
-    /// Like [`ToolContext::<ReadProject>::blocking`]: reads the files of the project.
-    pub(crate) async fn blocking<T: Send + 'static>(
-        &self,
-        work: impl FnOnce(&ProjectFiles, &CancellationToken) -> Result<T, ToolError> + Send + 'static,
-    ) -> Result<T, ToolError> {
-        self.shared.blocking(work).await
-    }
-
     /// Runs `work` like `blocking`, with a `ProjectWriter`, the only type that changes files.
     /// The work counts as running, and is cancelled when the returned future is dropped,
     /// until the writer reaches the point where a change is committed.
@@ -284,7 +262,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(created.lines, 1);
-        let line = block_on(context.blocking(|files, cancel| {
+        // A writing tool reads in `propose`, through a reading context on the same files.
+        let reading = ToolContext::<ReadProject>::new(Arc::clone(&shared));
+        let line = block_on(reading.blocking(|files, cancel| {
             let mut file = files.open_text("notes.md", cancel)?;
             Ok(file.next_line(cancel)?.map(|line| line.text))
         }))

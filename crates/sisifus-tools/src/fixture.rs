@@ -6,12 +6,35 @@
     reason = "tests write the files that tools then read through `ProjectFiles`"
 )]
 
-use std::{fs, io, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
+use futures::future::BoxFuture;
+use sisifus_core::ToolCall;
 use sisifus_platform::{ProjectRoot, link_directory};
 use tempfile::TempDir;
 
-use crate::{ToolEnvironment, limits::Limits};
+use crate::{
+    ToolEnvironment,
+    approval::{Approval, Approver, Proposal},
+    contract::{ReadProject, Shared, ToolContext},
+    files::ProjectFiles,
+    limits::Limits,
+};
+
+/// Allows every change, so that the writing tools are registered in tests. The policy and its
+/// tests are what decide; a tool's own tests call it directly.
+pub(crate) struct AllowAll;
+
+impl Approver for AllowAll {
+    fn ask<'a>(&'a self, _call: &'a ToolCall, _proposal: Proposal) -> BoxFuture<'a, Approval> {
+        Box::pin(std::future::ready(Approval::Allow))
+    }
+}
 
 /// Texts that no tool may return. Each one is in a file outside the project, ignored or
 /// protected, or in the name of such a file.
@@ -96,7 +119,52 @@ impl Fixture {
         fs::create_dir_all(self.project().join(path))
     }
 
-    /// The environment of a session on this project, without the user's global ignore file.
+    /// Reads a file inside the project.
+    pub(crate) fn read(&self, path: &str) -> io::Result<String> {
+        fs::read_to_string(self.project().join(path))
+    }
+
+    /// Whether anything, even a broken link, has this path inside the project.
+    pub(crate) fn has(&self, path: &str) -> bool {
+        fs::symlink_metadata(self.project().join(path)).is_ok()
+    }
+
+    /// Every file and directory under the temporary directory, inside the project and outside
+    /// it, with the bytes of each file and the target of each link. Two equal snapshots mean
+    /// that nothing was written, created or removed.
+    pub(crate) fn snapshot(&self) -> io::Result<BTreeMap<String, Vec<u8>>> {
+        fn visit(
+            directory: &Path,
+            scratch: &Path,
+            found: &mut BTreeMap<String, Vec<u8>>,
+        ) -> io::Result<()> {
+            for entry in fs::read_dir(directory)? {
+                let path = entry?.path();
+                let name = path
+                    .strip_prefix(scratch)
+                    .map_err(io::Error::other)?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let metadata = fs::symlink_metadata(&path)?;
+                if metadata.is_dir() {
+                    found.insert(format!("{name}/"), Vec::new());
+                    visit(&path, scratch, found)?;
+                } else if metadata.is_file() {
+                    found.insert(name, fs::read(&path)?);
+                } else {
+                    let target = fs::read_link(&path)?;
+                    found.insert(name, target.to_string_lossy().as_bytes().to_vec());
+                }
+            }
+            Ok(())
+        }
+        let mut found = BTreeMap::new();
+        visit(self.scratch.path(), self.scratch.path(), &mut found)?;
+        Ok(found)
+    }
+
+    /// The environment of a session on this project, without the user's global ignore file,
+    /// with an approver that allows every change.
     pub(crate) fn environment(&self, limits: Limits) -> io::Result<ToolEnvironment> {
         let root = ProjectRoot::new(&self.project()).map_err(io::Error::other)?;
         Ok(ToolEnvironment {
@@ -104,7 +172,17 @@ impl Fixture {
             protected: vec![self.project().join("app-data")],
             global_ignore: false,
             limits,
-            approver: None,
+            approver: Some(Arc::new(AllowAll)),
         })
+    }
+
+    /// A reading context on this project, as the policy gives to `propose`.
+    pub(crate) fn reading(&self, limits: Limits) -> io::Result<ToolContext<ReadProject>> {
+        let environment = self.environment(limits.clone())?;
+        let project = environment
+            .project
+            .ok_or_else(|| io::Error::other("no project"))?;
+        let files = ProjectFiles::new(project, &environment.protected, false, limits.clone());
+        Ok(ToolContext::new(Arc::new(Shared::new(limits, Some(files)))))
     }
 }

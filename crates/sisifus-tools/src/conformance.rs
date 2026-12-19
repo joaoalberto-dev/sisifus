@@ -74,14 +74,19 @@ fn assert_no_canary(name: &str, arguments: &Value, result: &Result<String, ToolE
     }
 }
 
-/// Each example of each tool that reads the project, with every string argument of its
-/// schema set to `value`, including optional ones that the example leaves out.
+/// Whether a tool reaches the files of the project, to read or to write them.
+fn on_files(access: Access) -> bool {
+    matches!(access, Access::ReadProject | Access::WriteProject)
+}
+
+/// Each example of each tool that reads or writes the project, with every string argument of
+/// its schema set to `value`, including optional ones that the example leaves out.
 fn with_strings(registry: &ToolRegistry, value: &str) -> Vec<(String, Value)> {
     examples(registry)
         .into_iter()
         .filter_map(|(name, example)| {
             let entry = registry.entries().find(|(n, _)| *n == name)?.1;
-            if entry.access != Access::ReadProject {
+            if !on_files(entry.access) {
                 return None;
             }
             let Value::Object(mut fields) = example else {
@@ -324,8 +329,17 @@ fn grants_follow_access() {
     let fixture = Fixture::new().unwrap();
     let toolbox = toolbox(fixture.environment(Limits::default()).unwrap()).unwrap();
     let policy = crate::policy::ToolPolicy::new([]);
+    assert!(
+        registry
+            .entries()
+            .any(|(_, entry)| entry.access == Access::WriteProject)
+    );
 
     for (name, entry) in registry.entries() {
+        // Writing is asked of the user, never granted.
+        if entry.access == Access::WriteProject {
+            assert!(!policy.grants(entry.access), "`{name}`");
+        }
         assert_eq!(
             allows(toolbox.policy.as_ref(), name),
             policy.grants(entry.access),
@@ -343,23 +357,29 @@ fn no_project_no_file_tools() {
     let without = crate::registry(ToolEnvironment::default()).unwrap();
     assert!(without.get("echo").is_some());
     for (name, entry) in without.entries() {
-        assert_ne!(
-            entry.access,
-            Access::ReadProject,
+        assert!(
+            !on_files(entry.access),
             "`{name}` is offered without a project"
         );
     }
     let (_fixture, with_project) = registry();
-    assert!(
-        with_project
-            .entries()
-            .any(|(_, entry)| entry.access == Access::ReadProject)
-    );
+    for access in [Access::ReadProject, Access::WriteProject] {
+        assert!(
+            with_project
+                .entries()
+                .any(|(_, entry)| entry.access == access)
+        );
+    }
 }
 
 #[test]
 fn escapes_are_refused() {
-    let (_fixture, registry) = registry();
+    let (fixture, registry) = registry();
+    let before = fixture.snapshot().unwrap();
+    // Where names differ by case, as on Linux, `LOCAL/` is not the ignored `local/`, so a new
+    // file may be created in it, as Git would not ignore it either. Where they do not, as on
+    // macOS and Windows, it is the ignored directory, and must be refused.
+    let folds_case = fixture.has("LOCAL");
     for escape in [
         "../outside/secret.txt",
         "/etc/passwd",
@@ -379,12 +399,40 @@ fn escapes_are_refused() {
         "project/.env",
         "project/local/secret.txt",
     ] {
-        for (name, arguments) in with_strings(&registry, escape) {
+        let cases = with_strings(&registry, escape)
+            .into_iter()
+            .chain(with_path(&registry, escape));
+        for (name, arguments) in cases {
+            if name == "create_file" && escape.starts_with("LOCAL/") && !folds_case {
+                continue;
+            }
             let result = run(&registry, &name, arguments.clone());
             assert!(result.is_err(), "`{name}` accepted {arguments}: {result:?}");
             assert_no_canary(&name, &arguments, &result);
+            assert_eq!(
+                fixture.snapshot().unwrap(),
+                before,
+                "`{name}` changed files for {arguments}"
+            );
         }
     }
+}
+
+/// Each example of each tool that writes the project, with only its `path` set to `path`, so
+/// that the rest of the call is one that would succeed on the file of the example.
+fn with_path(registry: &ToolRegistry, path: &str) -> Vec<(String, Value)> {
+    examples(registry)
+        .into_iter()
+        .filter(|(name, _)| {
+            registry
+                .entries()
+                .any(|(n, entry)| n == name && entry.access == Access::WriteProject)
+        })
+        .map(|(name, mut example)| {
+            example["path"] = json!(path);
+            (name, example)
+        })
+        .collect()
 }
 
 /// A model that was told the name of the project may start paths with it (ADR 0014). The
@@ -395,7 +443,7 @@ fn the_name_of_the_project_stands_for_the_root() {
     let mut checked = 0;
     for (name, example) in examples(&registry) {
         let entry = registry.entries().find(|(n, _)| *n == name).unwrap().1;
-        if entry.access != Access::ReadProject {
+        if !on_files(entry.access) {
             continue;
         }
         let path = example["path"].as_str().unwrap_or_default();
@@ -407,11 +455,14 @@ fn the_name_of_the_project_stands_for_the_root() {
         let mut with_name = example.clone();
         with_name["path"] = json!(named);
 
+        // A tool that writes changes its fixture: each call gets a fresh one.
+        let (_first, registry) = self::registry();
         let expected = run(&registry, &name, example.clone());
         assert!(
             expected.is_ok(),
             "`{name}` failed on {example}: {expected:?}"
         );
+        let (_second, registry) = self::registry();
         assert_eq!(
             run(&registry, &name, with_name.clone()),
             expected,

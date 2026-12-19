@@ -48,13 +48,6 @@ pub trait Approver: Send + Sync {
     fn ask<'a>(&'a self, call: &'a ToolCall, proposal: Proposal) -> BoxFuture<'a, Approval>;
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the first writing tool comes with plan 0004, step 7"
-    )
-)]
 impl Proposal {
     /// Builds a proposal from raw text. `removed` and `added` are whole lines, each ending in
     /// `\n` except perhaps the last; either may be empty. Everything is made safe to display.

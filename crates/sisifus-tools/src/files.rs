@@ -445,13 +445,6 @@ impl ProjectFiles {
     /// Reads a file to edit and finds the edit in it, with every refusal of an edit, and writes
     /// nothing. Both the proposal shown to the user and the edit itself start here, so that
     /// the two cannot disagree.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the first writing tool comes with plan 0004, step 7"
-        )
-    )]
     pub(crate) fn prepare_edit(
         &self,
         requested: &str,
@@ -513,13 +506,6 @@ impl ProjectFiles {
 
     /// Checks a path for a new file and its content, with every refusal of a creation, and
     /// creates nothing.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the first writing tool comes with plan 0004, step 7"
-        )
-    )]
     pub(crate) fn check_new(&self, requested: &str, content: &str) -> Result<NewPath, FileError> {
         // Every line of the content is shown to the user before it is written.
         let limit = self.limits.proposal_bytes;
@@ -547,13 +533,6 @@ impl ProjectFiles {
 
     /// Checks that `directory` is still where it was resolved: a link put in its place, or in
     /// place of a directory above it, would make it resolve elsewhere.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the first writing tool comes with plan 0004, step 7"
-        )
-    )]
     fn check_unmoved(&self, directory: &Path, shown: &str) -> Result<(), FileError> {
         match fs::canonicalize(directory) {
             Ok(canonical) if canonical == directory => Ok(()),
@@ -581,13 +560,6 @@ impl ProjectFiles {
 }
 
 /// A file read and an edit found in it, before anything is written.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the first writing tool comes with plan 0004, step 7"
-    )
-)]
 pub(crate) struct PreparedEdit {
     /// The file, resolved and checked.
     pub(crate) path: ProjectPath,
@@ -604,24 +576,10 @@ pub(crate) struct PreparedEdit {
 ///
 /// Every write goes to a temporary file in the directory of the target, which is then renamed
 /// over it, so that a crash leaves the old file or the new one, never half of each.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the first writing tool comes with plan 0004, step 7"
-    )
-)]
 pub(crate) struct ProjectWriter<'a> {
     files: &'a ProjectFiles,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the first writing tool comes with plan 0004, step 7"
-    )
-)]
 impl<'a> ProjectWriter<'a> {
     pub(crate) fn new(files: &'a ProjectFiles, _level: WriteProject) -> Self {
         Self { files }
@@ -714,13 +672,6 @@ impl<'a> ProjectWriter<'a> {
 
 /// Renames a temporary file to `target` only if nothing has that name, even a file created
 /// a moment before.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the first writing tool comes with plan 0004, step 7"
-    )
-)]
 fn persist_new(temporary: NamedTempFile, target: &Path, shown: &str) -> Result<(), FileError> {
     temporary
         .persist_noclobber(target)
@@ -738,13 +689,6 @@ fn persist_new(temporary: NamedTempFile, target: &Path, shown: &str) -> Result<(
 
 /// What an edit changed.
 #[derive(Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the first writing tool comes with plan 0004, step 7"
-    )
-)]
 pub(crate) struct Replaced {
     /// The file, as inside the project.
     pub(crate) path: String,
@@ -757,13 +701,6 @@ pub(crate) struct Replaced {
 
 /// What a creation made.
 #[derive(Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the first writing tool comes with plan 0004, step 7"
-    )
-)]
 pub(crate) struct Created {
     /// The file, as inside the project.
     pub(crate) path: String,
@@ -773,13 +710,6 @@ pub(crate) struct Created {
 
 /// An edit found in the content of a file.
 #[derive(Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the first writing tool comes with plan 0004, step 7"
-    )
-)]
 pub(crate) struct Edit {
     /// The whole content after the edit.
     pub(crate) content: String,
@@ -798,13 +728,6 @@ pub(crate) struct Edit {
 /// Matches that overlap count: `aa` occurs twice in `aaa`. If `old` is not found and the file
 /// uses `\r\n`, it is searched again with every line ending of `old` and `new` as `\r\n`,
 /// because models often write `\n` for a file with Windows line endings.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the first writing tool comes with plan 0004, step 7"
-    )
-)]
 pub(crate) fn find_edit(content: &str, old: &str, new: &str) -> Result<Edit, EditError> {
     if old.is_empty() {
         return Err(EditError::Empty);
@@ -910,13 +833,6 @@ struct Level {
     exclude: Gitignore,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the first writing tool comes with plan 0004, step 7"
-    )
-)]
 impl IgnoreRules {
     /// The rules for entries under `directory`, a canonical path. `global` says whether the
     /// user's global ignore file applies, as for the walker.
