@@ -70,6 +70,8 @@ The checks run in a fixed order: the limit of the root, the sensitive list, the 
 **The root is recorded** as the first record of the session log, `session_started`, with its
 canonical path, or `null` when it was refused. A root that is not valid UTF-8 is refused. The log
 stays private to the user and already holds what tools read, and the model never sees the root.
+Correction, from [ADR 0014](0014-tell-the-model-the-project-name.md): the model is told the last
+name of the root, never the rest of its path.
 
 **Limits:** at most 32 KiB per result; binary files, detected by a NUL byte in the first 8 KiB, are
 refused; text is read as UTF-8, with invalid bytes replaced and a note; searches skip files over

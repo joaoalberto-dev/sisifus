@@ -12,8 +12,9 @@ reasons are in `docs/adr/0004-session-event-log.md`.
 ## Patterns
 
 - Never change or remove a line that was written.
-- `SessionLog::create` writes the first record, `session_started`, with the project root. It takes
-  the root as text, so that this crate does not need `sisifus-platform`.
+- `SessionLog::create` writes the first record, `session_started`, with the project root and the
+  instructions of the session, exactly as sent to the model. It takes both as text, so that this crate
+  needs neither `sisifus-platform` nor `sisifus-tools`.
 - Until Sisifus 1.0, the format may change without a new version: see
   `docs/adr/0008-unstable-log-format.md`. After that, if the format changes, increment
   `SCHEMA_VERSION` and add a step to `src/migrations.rs`. Keep a test that reads a record of the old

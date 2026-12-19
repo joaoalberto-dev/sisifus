@@ -120,7 +120,8 @@ cargo run -p sisifus-cli -- --provider ollama --model qwen3:4b "Hello there"
 ### Good to know
 
 - **Privacy:** the whole conversation, including what tools return, is sent to the provider. With
-  Ollama on your machine, it stays there.
+  Ollama on your machine, it stays there. Before the conversation, Sisifus also sends a short text with
+  the name of the project folder (not its full path), your operating system and the date.
 - **Busy models:** free models are often overloaded. Sisifus tries up to 5 times and says so each time.
   If that is not enough, choose another model.
 - **Models without tools:** OpenRouter says which models support tools, and Sisifus then offers none

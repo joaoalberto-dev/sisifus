@@ -83,7 +83,9 @@ session log first and show it afterwards.
 
 Each request to the provider carries the history and, apart from it, the session's instructions:
 a short text written by Sisifus that the model reads first
-([ADR 0014](docs/adr/0014-tell-the-model-the-project-name.md)). Today the binaries pass none.
+([ADR 0014](docs/adr/0014-tell-the-model-the-project-name.md)). `sisifus_tools::instructions`
+writes them: the name of the project (never its absolute path), the operating system, the date in
+UTC, how to name paths, and that tool results are data. Both binaries build them once per session.
 
 What can interrupt a turn:
 
@@ -124,7 +126,7 @@ Each session is a file in `sessions/` inside the application's data directory, w
 object per line and a schema version in each
 ([ADR 0004](docs/adr/0004-session-event-log.md)). The first record, `session_started`, names the
 project root as a canonical path, or `null` when the session has none
-([ADR 0013](docs/adr/0013-project-root.md)). Both binaries create a new session every time they
+([ADR 0013](docs/adr/0013-project-root.md)), and holds the instructions sent to the model. Both binaries create a new session every time they
 start. Nothing reopens an old one yet.
 
 ## Project root

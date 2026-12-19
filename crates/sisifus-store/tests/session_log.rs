@@ -40,13 +40,15 @@ fn events() -> Vec<SessionEvent> {
 #[test]
 fn events_survive_a_round_trip() {
     let root = "/home/ana/code/app";
-    let mut log = SessionLog::create(&scratch("round_trip").join("created"), Some(root)).unwrap();
+    let mut log =
+        SessionLog::create(&scratch("round_trip").join("created"), Some(root), "Hi.").unwrap();
     for event in events() {
         log.append(&event).unwrap();
     }
 
     let mut expected = vec![SessionEvent::SessionStarted {
         project_root: Some(root.into()),
+        instructions: "Hi.".into(),
     }];
     expected.extend(events());
     assert_eq!(read_events(log.path()).unwrap(), expected);
@@ -62,7 +64,7 @@ fn events_survive_a_round_trip() {
 fn logs_created_at_the_same_moment_do_not_collide() {
     let directory = scratch("collisions");
     let logs: Vec<_> = (0..20)
-        .map(|_| SessionLog::create(&directory, None).unwrap())
+        .map(|_| SessionLog::create(&directory, None, "").unwrap())
         .collect();
 
     let mut ids: Vec<_> = logs.iter().map(|log| log.id().as_str()).collect();
@@ -115,8 +117,8 @@ fn damaged_records_are_rejected() {
 #[test]
 fn the_first_record_names_the_project_root_or_null() {
     let directory = scratch("first_record");
-    let with_root = SessionLog::create(&directory, Some(r"C:\code\app")).unwrap();
-    let without = SessionLog::create(&directory, None).unwrap();
+    let with_root = SessionLog::create(&directory, Some(r"C:\code\app"), "Be brief.").unwrap();
+    let without = SessionLog::create(&directory, None, "").unwrap();
 
     let first_line = |log: &SessionLog| {
         let text = fs::read_to_string(log.path()).unwrap();
@@ -124,10 +126,10 @@ fn the_first_record_names_the_project_root_or_null() {
     };
     assert_eq!(
         first_line(&with_root),
-        r#"{"schema_version":1,"event":{"type":"session_started","project_root":"C:\\code\\app"}}"#
+        r#"{"schema_version":1,"event":{"type":"session_started","project_root":"C:\\code\\app","instructions":"Be brief."}}"#
     );
     assert_eq!(
         first_line(&without),
-        r#"{"schema_version":1,"event":{"type":"session_started","project_root":null}}"#
+        r#"{"schema_version":1,"event":{"type":"session_started","project_root":null,"instructions":""}}"#
     );
 }

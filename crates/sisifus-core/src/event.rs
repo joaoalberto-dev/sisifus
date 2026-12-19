@@ -14,6 +14,10 @@ pub enum SessionEvent {
     SessionStarted {
         /// The canonical path of the project root, or `None` when the session has none.
         project_root: Option<String>,
+        /// The instructions the model reads before the conversation, exactly as sent. Empty
+        /// in logs written before they existed. See ADR 0014.
+        #[serde(default)]
+        instructions: String,
     },
     /// The user sent a message. This starts a turn.
     UserMessage {
@@ -112,8 +116,12 @@ mod tests {
         let events = [
             SessionEvent::SessionStarted {
                 project_root: Some("/home/ana/code/app".into()),
+                instructions: "You are working on a project named \"app\".\n".into(),
             },
-            SessionEvent::SessionStarted { project_root: None },
+            SessionEvent::SessionStarted {
+                project_root: None,
+                instructions: String::new(),
+            },
             SessionEvent::UserMessage {
                 turn_id,
                 text: "olá 👋\n".into(),
@@ -170,11 +178,30 @@ mod tests {
 
     #[test]
     fn a_session_without_a_root_records_null() {
-        let event = SessionEvent::SessionStarted { project_root: None };
+        let event = SessionEvent::SessionStarted {
+            project_root: None,
+            instructions: "text".into(),
+        };
 
         assert_eq!(
             serde_json::to_value(event).unwrap(),
-            serde_json::json!({"type": "session_started", "project_root": null})
+            serde_json::json!({"type": "session_started", "project_root": null, "instructions": "text"})
+        );
+    }
+
+    #[test]
+    fn a_log_written_before_instructions_is_still_read() {
+        let event: SessionEvent = serde_json::from_value(
+            serde_json::json!({"type": "session_started", "project_root": "/home/ana/app"}),
+        )
+        .unwrap();
+
+        assert_eq!(
+            event,
+            SessionEvent::SessionStarted {
+                project_root: Some("/home/ana/app".into()),
+                instructions: String::new(),
+            }
         );
     }
 
