@@ -94,7 +94,7 @@ pub(crate) enum EditError {
 }
 
 /// A size in bytes, as a person writes it: `4 MiB`, `256 KiB` or `100 bytes`.
-fn size(bytes: usize) -> String {
+pub(crate) fn size(bytes: usize) -> String {
     const KIB: usize = 1024;
     const MIB: usize = 1024 * KIB;
     if bytes >= MIB && bytes.is_multiple_of(MIB) {

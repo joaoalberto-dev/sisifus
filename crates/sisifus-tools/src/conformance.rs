@@ -323,7 +323,7 @@ fn grants_follow_access() {
     let (_fixture, registry) = registry();
     let fixture = Fixture::new().unwrap();
     let toolbox = toolbox(fixture.environment(Limits::default()).unwrap()).unwrap();
-    let policy = crate::policy::AccessPolicy::new([]);
+    let policy = crate::policy::ToolPolicy::new([]);
 
     for (name, entry) in registry.entries() {
         assert_eq!(

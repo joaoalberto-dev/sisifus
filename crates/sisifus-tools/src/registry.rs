@@ -1,20 +1,29 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use sisifus_core::{Tool, ToolSet, ToolSpec};
+use futures::future::BoxFuture;
+use sisifus_core::{Tool, ToolError, ToolSet, ToolSpec};
 
 use crate::{
     ToolboxError,
-    adapter::Registered,
-    contract::{Access, BuiltinTool, Level, Shared},
+    adapter::{Registered, parse},
+    approval::Proposal,
+    contract::{Access, BuiltinTool, Level, Proposes, ReadProject, Shared, ToolContext},
+    files::size,
 };
 
 /// The longest name a tool may have. Chat Completions services accept 64 characters.
 const MAX_NAME_LEN: usize = 64;
 
+/// Computes, from the JSON arguments of a call to a writing tool, the change it would make.
+pub(crate) type Propose =
+    Arc<dyn Fn(serde_json::Value) -> BoxFuture<'static, Result<Proposal, ToolError>> + Send + Sync>;
+
 /// A registered tool, with what the policy and the conformance tests need to know about it.
 pub(crate) struct Entry {
     pub(crate) tool: Arc<dyn Tool>,
     pub(crate) access: Access,
+    /// For a tool of level `WriteProject`, how to describe a call to the user.
+    pub(crate) propose: Option<Propose>,
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "only the conformance tests run the examples")
@@ -29,13 +38,17 @@ pub(crate) struct Entry {
 pub(crate) struct ToolRegistry {
     /// What every tool shares. Each tool receives a context of its own level on it.
     shared: Arc<Shared>,
+    /// Whether someone can answer the questions of writing tools. Without an approver, they
+    /// are not registered.
+    can_ask: bool,
     entries: BTreeMap<String, Entry>,
 }
 
 impl ToolRegistry {
-    pub(crate) fn new(shared: Shared) -> Self {
+    pub(crate) fn new(shared: Shared, can_ask: bool) -> Self {
         Self {
             shared: Arc::new(shared),
+            can_ask,
             entries: BTreeMap::new(),
         }
     }
@@ -46,6 +59,63 @@ impl ToolRegistry {
     /// taken: replacing a tool silently would let the new one inherit the permissions
     /// granted to the old one.
     pub(crate) fn add<T: BuiltinTool>(&mut self, tool: T) -> Result<(), ToolboxError> {
+        // A writing tool must say what it would change: `add_writing`.
+        if <T::Level as Level>::ACCESS == Access::WriteProject {
+            return Err(ToolboxError::NoProposal(T::NAME.into()));
+        }
+        self.insert(tool, None)
+    }
+
+    /// Adds a built-in tool of level `WriteProject`, with the function the policy calls to
+    /// describe a call to the user. The function refuses a proposal whose lines hold more
+    /// than `Limits::proposal_bytes`.
+    ///
+    /// Without a project, or without an approver to answer, the tool is not registered: every
+    /// call to it would be refused.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the first writing tool comes with plan 0004, step 7"
+        )
+    )]
+    pub(crate) fn add_writing<T: Proposes + Clone>(&mut self, tool: T) -> Result<(), ToolboxError> {
+        // Checked here too, so that a wrong name fails in every session, asked or not.
+        if !is_valid_name(T::NAME) {
+            return Err(ToolboxError::InvalidName(T::NAME.into()));
+        }
+        if !self.can_ask || !self.shared.has_project() {
+            return Ok(());
+        }
+        let state = Arc::new((
+            tool.clone(),
+            ToolContext::<ReadProject>::new(Arc::clone(&self.shared)),
+        ));
+        let propose: Propose = Arc::new(move |arguments| {
+            let state = Arc::clone(&state);
+            Box::pin(async move {
+                let (tool, context) = &*state;
+                let arguments = parse::<T::Arguments>(arguments)?;
+                let proposal = tool.propose(&arguments, context).await?;
+                let limit = context.limits().proposal_bytes;
+                if proposal.text_bytes() > limit {
+                    return Err(ToolError::ExecutionFailed(format!(
+                        "this change is larger than {}, the most the user is shown at once. \
+                         Make it in smaller parts.",
+                        size(limit)
+                    )));
+                }
+                Ok(proposal)
+            })
+        });
+        self.insert(tool, Some(propose))
+    }
+
+    fn insert<T: BuiltinTool>(
+        &mut self,
+        tool: T,
+        propose: Option<Propose>,
+    ) -> Result<(), ToolboxError> {
         if !is_valid_name(T::NAME) {
             return Err(ToolboxError::InvalidName(T::NAME.into()));
         }
@@ -70,6 +140,7 @@ impl ToolRegistry {
             Entry {
                 tool: Arc::new(tool),
                 access,
+                propose,
                 examples: T::EXAMPLES,
             },
         );
@@ -166,7 +237,7 @@ mod tests {
     }
 
     fn registry() -> ToolRegistry {
-        ToolRegistry::new(Shared::default())
+        ToolRegistry::new(Shared::default(), false)
     }
 
     #[test]
