@@ -20,6 +20,7 @@ files, `docs/adr/0013-project-root.md`.
 | `registry.rs` | `ToolRegistry`: checks names and schemas, rejects duplicates. |
 | `policy.rs` | `AccessPolicy`, and `GRANTED`, the levels allowed by default. `DenyAll`. |
 | `files.rs` | `ProjectFiles`, the only code that reaches the disk: the root, sensitive and ignored files, `TextFile`, and `Output`, which bounds every result. |
+| `instructions.rs` | `instructions`, the text the model reads before the conversation (ADR 0014), and `Date`, a day in UTC. Its snapshots show the exact text. |
 | `limits.rs` | `Limits`: fixed sizes, smaller in tests. |
 | `tools/` | One file per tool, and `register_all` in `mod.rs`. |
 | `conformance.rs` | Tests that run over every registered tool. |
