@@ -18,8 +18,9 @@ pub(crate) struct EditFile;
 pub(crate) struct Arguments {
     /// The file, relative to the project root, such as `src/main.rs`.
     path: String,
-    /// The exact text to replace, as it is in the file now. It must occur exactly once: include
-    /// enough surrounding lines to make it unique.
+    /// The text to replace, copied exactly from the file as it is now: never shortened, and
+    /// never abbreviated with `...`. Keep it short: only the lines you change, and a line
+    /// around them only if it is needed to make the text occur exactly once.
     old_text: String,
     /// The text to put in its place.
     new_text: String,
@@ -28,8 +29,9 @@ pub(crate) struct Arguments {
 impl BuiltinTool for EditFile {
     const NAME: &'static str = "edit_file";
     const DESCRIPTION: &'static str = "Replaces one piece of text in a file of the project. \
-        Read the file first, and copy `old_text` exactly as it is. The user sees each edit \
-        and must approve it, and may refuse it.";
+        Read the file first. Copy `old_text` exactly from it, and keep it to the few lines you \
+        change. To add lines, use as `old_text` the line next to where they go, and repeat it in \
+        `new_text`. The user sees each edit and must approve it, and may refuse it.";
     type Level = WriteProject;
     type Arguments = Arguments;
     const EXAMPLES: &'static [&'static str] =
