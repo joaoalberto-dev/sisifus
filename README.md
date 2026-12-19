@@ -10,10 +10,9 @@ a desktop interface built on [GPUI](https://gpui.rs). It targets Windows, macOS 
 
 This is an early version. It talks to real models through [OpenRouter](https://openrouter.ai) or
 through [Ollama](https://ollama.com) on your machine. Its tools read the files of the project, never
-outside it, and skip what `.gitignore` excludes and files that may hold keys, such as `.env`. In
-`sisifus-cli`, run in a terminal, the model can also edit a file or create a new one, with the
-same limits: each change is shown first, and is made only if you answer `y`. No tool runs
-anything.
+outside it, and skip what `.gitignore` excludes and files that may hold keys, such as `.env`. The
+model can also edit a file or create a new one, with the same limits: each change is shown first,
+in the window or in the terminal, and is made only if you allow it. No tool runs anything.
 
 ## Requirements
 
@@ -63,7 +62,12 @@ The tools read one project, its root. By default it is the current directory; ch
 the root of a disk and the directories of Sisifus are refused, so as not to expose everything. The
 window then still opens, without file tools, and says why; the CLI stops.
 
-In the window, Enter sends the message and Esc cancels the reply. Cmd+Q (macOS) or Ctrl+Q quits.
+In the window, Enter sends the message and Esc cancels the reply. When the model wants to change a
+file, the change appears under its tool call: Cmd+Enter (macOS) or Ctrl+Enter allows it, and Esc
+refuses it. Cmd+Q (macOS) or Ctrl+Q quits.
+
+`sisifus-cli` asks on the terminal, and only `y` or `yes` allows the change. When its input or its
+error output is not a terminal, nobody can answer, so the model is not offered the tools that write.
 `RUST_LOG` selects what is logged, for example `RUST_LOG=debug`.
 
 Each run creates a file with everything that happened in the session:

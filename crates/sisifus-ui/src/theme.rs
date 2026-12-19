@@ -11,6 +11,8 @@ pub(crate) struct Theme {
     pub(crate) text_muted: Hsla,
     pub(crate) accent: Hsla,
     pub(crate) error: Hsla,
+    /// Lines that a proposed change adds. Removed lines use `error`.
+    pub(crate) added: Hsla,
     pub(crate) cursor: Hsla,
     pub(crate) selection: Hsla,
 
@@ -41,6 +43,7 @@ impl Theme {
             text_muted: rgb(0x9a9fa8).into(),
             accent: rgb(0x7cb7ff).into(),
             error: rgb(0xff8a80).into(),
+            added: rgb(0x8fd694).into(),
             cursor: rgb(0x7cb7ff).into(),
             selection: rgba(0x7cb7ff40).into(),
 

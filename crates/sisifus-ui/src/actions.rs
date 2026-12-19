@@ -6,7 +6,7 @@ use gpui::{App, InvalidKeystrokeError, KeyBinding, KeyBindingContextPredicate, a
 
 actions!(app, [Quit]);
 
-actions!(chat, [Submit, CancelTurn]);
+actions!(chat, [Submit, CancelTurn, ApproveCall, RefuseCall]);
 
 actions!(
     text_input,
@@ -28,6 +28,10 @@ actions!(
 
 /// The key context of the chat view.
 pub(crate) const CHAT_CONTEXT: &str = "Chat";
+/// The key context set between the chat view and the text field while a proposed change waits
+/// for an answer. GPUI prefers the binding of the deepest context, so its `escape` refuses the
+/// change instead of cancelling the turn.
+pub(crate) const APPROVAL_CONTEXT: &str = "Approval";
 /// The key context of a focused text field.
 pub(crate) const TEXT_INPUT_CONTEXT: &str = "TextInput";
 
@@ -37,6 +41,7 @@ pub(crate) const TEXT_INPUT_CONTEXT: &str = "TextInput";
 /// in GPUI 0.3.0, `KeyBinding::new` panics on it.
 pub(crate) fn bind_keys(cx: &mut App) -> Result<(), InvalidKeystrokeError> {
     let chat = Some(context(CHAT_CONTEXT));
+    let approval = Some(context(APPROVAL_CONTEXT));
     let input = Some(context(TEXT_INPUT_CONTEXT));
 
     macro_rules! bindings {
@@ -48,6 +53,8 @@ pub(crate) fn bind_keys(cx: &mut App) -> Result<(), InvalidKeystrokeError> {
         ("secondary-q", Quit, None),
         ("enter", Submit, chat.clone()),
         ("escape", CancelTurn, chat.clone()),
+        ("secondary-enter", ApproveCall, approval.clone()),
+        ("escape", RefuseCall, approval.clone()),
         ("backspace", Backspace, input.clone()),
         ("delete", Delete, input.clone()),
         ("left", Left, input.clone()),
