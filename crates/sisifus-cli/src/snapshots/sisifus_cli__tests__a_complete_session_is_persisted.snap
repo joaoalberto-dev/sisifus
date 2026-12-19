@@ -11,7 +11,7 @@ expression: "fs::read_to_string(log.path()).unwrap()"
 {"schema_version":1,"event":{"type":"assistant_delta","turn_id":1,"text":"tool. "}}
 {"schema_version":1,"event":{"type":"assistant_message","turn_id":1,"text":"Let me call a tool. "}}
 {"schema_version":1,"event":{"type":"tool_call_requested","turn_id":1,"call":{"id":"call-1","name":"echo","arguments":{"text":"hello from the echo tool"}}}}
-{"schema_version":1,"event":{"type":"tool_call_decision","turn_id":1,"call_id":"call-1","decision":{"decision":"allow"}}}
+{"schema_version":1,"event":{"type":"tool_call_decision","turn_id":1,"call_id":"call-1","decision":{"decision":"allow","by":"policy"}}}
 {"schema_version":1,"event":{"type":"tool_result","turn_id":1,"call_id":"call-1","outcome":{"status":"success","output":"hello from the echo tool"}}}
 {"schema_version":1,"event":{"type":"assistant_delta","turn_id":1,"text":"The "}}
 {"schema_version":1,"event":{"type":"assistant_delta","turn_id":1,"text":"tool "}}

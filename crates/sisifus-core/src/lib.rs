@@ -21,7 +21,7 @@ pub use event::{SessionEvent, TurnOutcome};
 pub use id::{SessionId, ToolCallId, TurnId};
 pub use message::{Message, ToolCall, ToolOutcome};
 pub use notice::Notice;
-pub use policy::{PermissionDecision, PermissionPolicy};
+pub use policy::{DecidedBy, PermissionDecision, PermissionPolicy};
 pub use provider::{Provider, ProviderError, ProviderEvent, ProviderRequest, ProviderStream};
 pub use session::Session;
 pub use sink::{EventSink, SinkError};

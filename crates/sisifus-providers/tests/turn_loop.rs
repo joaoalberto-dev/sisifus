@@ -15,7 +15,7 @@ use std::sync::{
 
 use futures::{FutureExt, future::BoxFuture};
 use sisifus_core::{
-    EventSink, Message, ModelCapabilities, Notice, PermissionDecision, PermissionPolicy,
+    DecidedBy, EventSink, Message, ModelCapabilities, Notice, PermissionDecision, PermissionPolicy,
     ProviderError, Session, SessionEvent, SessionId, SinkError, Support, Tool, ToolCall,
     ToolCallId, ToolError, ToolOutcome, ToolSet, ToolSpec, TurnId, TurnOutcome,
 };
@@ -34,9 +34,12 @@ impl PermissionPolicy for Policy {
     fn decide<'a>(&'a self, _call: &'a ToolCall) -> BoxFuture<'a, PermissionDecision> {
         Box::pin(async move {
             match self {
-                Self::Allow => PermissionDecision::Allow,
+                Self::Allow => PermissionDecision::Allow {
+                    by: DecidedBy::Policy,
+                },
                 Self::Deny => PermissionDecision::Deny {
                     reason: "not today".into(),
+                    by: DecidedBy::Policy,
                 },
                 Self::Hang => std::future::pending().await,
             }
@@ -203,7 +206,9 @@ async fn allowed_tool_runs_and_its_output_returns_to_the_provider() {
             SessionEvent::ToolCallDecision {
                 turn_id: TURN,
                 call_id: call_id.clone(),
-                decision: PermissionDecision::Allow
+                decision: PermissionDecision::Allow {
+                    by: DecidedBy::Policy
+                }
             },
             SessionEvent::ToolResult {
                 turn_id: TURN,

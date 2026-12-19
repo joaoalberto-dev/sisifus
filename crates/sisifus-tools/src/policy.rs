@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use futures::future::BoxFuture;
-use sisifus_core::{PermissionDecision, PermissionPolicy, ToolCall};
+use sisifus_core::{DecidedBy, PermissionDecision, PermissionPolicy, ToolCall};
 
 use crate::contract::Access;
 
@@ -58,7 +58,9 @@ impl PermissionPolicy for AccessPolicy {
     fn decide<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, PermissionDecision> {
         Box::pin(async move {
             match self.levels.get(&call.name) {
-                Some(&access) if self.grants(access) => PermissionDecision::Allow,
+                Some(&access) if self.grants(access) => PermissionDecision::Allow {
+                    by: DecidedBy::Policy,
+                },
                 _ => deny(call),
             }
         })
@@ -68,6 +70,7 @@ impl PermissionPolicy for AccessPolicy {
 fn deny(call: &ToolCall) -> PermissionDecision {
     PermissionDecision::Deny {
         reason: format!("the tool `{}` is not allowed in this session", call.name),
+        by: DecidedBy::Policy,
     }
 }
 
@@ -84,7 +87,10 @@ pub(crate) mod tests {
             name: name.into(),
             arguments: serde_json::Value::Null,
         };
-        block_on(policy.decide(&call)) == PermissionDecision::Allow
+        matches!(
+            block_on(policy.decide(&call)),
+            PermissionDecision::Allow { .. }
+        )
     }
 
     #[test]
