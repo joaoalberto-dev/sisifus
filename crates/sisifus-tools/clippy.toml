@@ -81,4 +81,6 @@ disallowed-methods = [
     { path = "tokio::fs::remove_dir_all", reason = "tools do not write", allow-invalid = true },
     { path = "tokio::fs::hard_link", reason = "tools do not write", allow-invalid = true },
     { path = "tokio::fs::set_permissions", reason = "tools do not write", allow-invalid = true },
+    { path = "sisifus_platform::write_private", reason = "tools do not write" },
+    { path = "sisifus_platform::shell_command", reason = "tools do not run processes" },
 ]
