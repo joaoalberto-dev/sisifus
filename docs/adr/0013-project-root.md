@@ -7,6 +7,12 @@ From plan 0002, deleted when it was done; its last version is
 `git show a3cb086:docs/plans/0002-read-files.md`. Accepted with its step 2, which built `ProjectRoot`.
 Its last steps built the four file tools, and CI confirmed them on Windows, macOS and Linux.
 
+Note, 2026-12-19 (plan 0004, step 5): `ProjectWriter` narrows the race listed under
+"Consequences", where a link changes between the check and the use of a path. Just before it
+renames a temporary file over its target, it resolves the directory of the target again and stops
+if the result changed. It creates missing directories one at a time and checks each one the same
+way. The short window between that last check and the rename remains.
+
 ## Context
 
 Tools that read files let the model answer questions about a project. The model chooses the paths,

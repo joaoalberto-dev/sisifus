@@ -1,6 +1,7 @@
-//! The only way tools reach the disk. Everything every read tool needs is applied here, once:
-//! the limit of the project root, sensitive files, ignored files, limits and cancellation.
-//! See `docs/adr/0013-project-root.md`.
+//! The only way tools reach the disk. Everything every tool needs is applied here, once: the
+//! limit of the project root, sensitive files, ignored files, limits and cancellation. Writes go
+//! through `ProjectWriter`, which only tools of the level `WriteProject` receive. See
+//! `docs/adr/0013-project-root.md` and `docs/adr/0015-ask-before-writing.md`.
 
 #![expect(
     clippy::disallowed_types,
@@ -11,19 +12,26 @@
 use std::{
     collections::HashSet,
     ffi::OsString,
-    fs::{self, File},
-    io::{self, BufRead, BufReader, Read},
-    ops::ControlFlow,
+    fs::{self, File, Permissions},
+    io::{self, BufRead, BufReader, Read, Write},
+    ops::{ControlFlow, Range},
     path::{Path, PathBuf},
     time::Instant,
 };
 
 use globset::{GlobBuilder, GlobMatcher};
-use ignore::WalkBuilder;
-use sisifus_platform::{PathError, ProjectPath, ProjectRoot, canonical_or_given};
+use ignore::{
+    Match, WalkBuilder,
+    gitignore::{Gitignore, GitignoreBuilder},
+};
+use sisifus_platform::{NewPath, PathError, ProjectPath, ProjectRoot, canonical_or_given};
+use tempfile::NamedTempFile;
 use tokio_util::sync::CancellationToken;
 
-use crate::{contract::ToolError, limits::Limits};
+use crate::{
+    contract::{ToolError, WriteProject},
+    limits::Limits,
+};
 
 /// How often long loops check for cancellation, in lines.
 const CANCEL_CHECK_LINES: u32 = 1000;
@@ -50,6 +58,52 @@ pub(crate) enum FileError {
     Io { path: String, source: io::Error },
     #[error("the call was cancelled")]
     Cancelled,
+    #[error("{path:?} is not valid UTF-8, so tools do not change it")]
+    NotUtf8 { path: String },
+    #[error("{path:?} is read-only, so tools do not change it")]
+    ReadOnly { path: String },
+    #[error("{path:?} is larger than {}, the most a tool edits", size(*limit))]
+    TooLarge { path: String, limit: usize },
+    #[error("the edit would make {path:?} larger than {}, the most a tool edits", size(*limit))]
+    ResultTooLarge { path: String, limit: usize },
+    #[error("the content is larger than {}, the most a tool writes at once", size(*limit))]
+    ContentTooLarge { limit: usize },
+    #[error("could not edit {path:?}: {error}")]
+    Edit { path: String, error: EditError },
+    #[error("{path:?} was moved while it was written, so nothing was changed. Try again.")]
+    Moved { path: String },
+    #[error("could not write {path:?}: {source}")]
+    Write { path: String, source: io::Error },
+}
+
+/// Why an edit cannot be found in a file. Each message tells the model what to do next.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum EditError {
+    #[error(
+        "old_text is empty. Give the text to replace, with enough lines around it to occur once."
+    )]
+    Empty,
+    #[error("old_text and new_text are the same, so nothing would change")]
+    Unchanged,
+    #[error("old_text is not in the file. Read the file again, and copy old_text exactly from it.")]
+    NotFound,
+    #[error(
+        "old_text occurs {count} times in the file. Include more of the lines around it, so that it occurs once."
+    )]
+    Several { count: usize },
+}
+
+/// A size in bytes, as a person writes it: `4 MiB`, `256 KiB` or `100 bytes`.
+fn size(bytes: usize) -> String {
+    const KIB: usize = 1024;
+    const MIB: usize = 1024 * KIB;
+    if bytes >= MIB && bytes.is_multiple_of(MIB) {
+        format!("{} MiB", bytes / MIB)
+    } else if bytes >= KIB && bytes.is_multiple_of(KIB) {
+        format!("{} KiB", bytes / KIB)
+    } else {
+        format!("{bytes} bytes")
+    }
 }
 
 impl From<FileError> for ToolError {
@@ -97,7 +151,7 @@ impl ProjectFiles {
     /// of the root, the sensitive list, the ignore rules.
     pub(crate) fn resolve(&self, requested: &str) -> Result<ProjectPath, FileError> {
         let path = self.root.resolve(requested)?;
-        self.check_sensitive(&path)?;
+        self.check_sensitive(path.path(), path.relative())?;
         if !self.is_visible(&path) {
             return Err(FileError::Ignored {
                 path: path.relative().to_owned(),
@@ -356,19 +410,17 @@ impl ProjectFiles {
         Ok(names)
     }
 
-    fn check_sensitive(&self, path: &ProjectPath) -> Result<(), FileError> {
+    /// Refuses a path under a directory of Sisifus, or with a sensitive name. `canonical` is
+    /// where the path is on disk, or would be, and `relative` is how the model sees it.
+    fn check_sensitive(&self, canonical: &Path, relative: &str) -> Result<(), FileError> {
         let protected = |reason| FileError::Protected {
-            path: path.relative().to_owned(),
+            path: relative.to_owned(),
             reason,
         };
-        if self
-            .protected
-            .iter()
-            .any(|dir| path.path().starts_with(dir))
-        {
+        if self.protected.iter().any(|dir| canonical.starts_with(dir)) {
             return Err(protected("it belongs to Sisifus"));
         }
-        match sensitive_reason(path.relative()) {
+        match sensitive_reason(relative) {
             Some(reason) => Err(protected(reason)),
             None => Ok(()),
         }
@@ -390,6 +442,127 @@ impl ProjectFiles {
             .any(|entry| entry.path() == target)
     }
 
+    /// Reads a file to edit and finds the edit in it, with every refusal of an edit, and writes
+    /// nothing. Both the proposal shown to the user and the edit itself start here, so that
+    /// the two cannot disagree.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the first writing tool comes with plan 0004, step 7"
+        )
+    )]
+    pub(crate) fn prepare_edit(
+        &self,
+        requested: &str,
+        old: &str,
+        new: &str,
+    ) -> Result<PreparedEdit, FileError> {
+        let path = self.resolve(requested)?;
+        let shown = || path.relative().to_owned();
+        let io_error = |source| FileError::Io {
+            path: shown(),
+            source,
+        };
+        let limit = self.limits.edit_file_bytes;
+        let metadata = fs::metadata(path.path()).map_err(io_error)?;
+        if !metadata.is_file() {
+            return Err(FileError::NotAFile { path: shown() });
+        }
+        // On Unix a rename would replace a read-only file anyway, and on Windows it would
+        // fail: one rule keeps both systems the same.
+        if metadata.permissions().readonly() {
+            return Err(FileError::ReadOnly { path: shown() });
+        }
+        let too_large = || FileError::TooLarge {
+            path: shown(),
+            limit,
+        };
+        if metadata.len() > limit as u64 {
+            return Err(too_large());
+        }
+        // The file may grow after the check above: read one byte more than the limit, at most.
+        let mut bytes = Vec::new();
+        File::open(path.path())
+            .and_then(|file| file.take(limit as u64 + 1).read_to_end(&mut bytes))
+            .map_err(io_error)?;
+        if bytes.len() > limit {
+            return Err(too_large());
+        }
+        if bytes.contains(&0) {
+            return Err(FileError::Binary { path: shown() });
+        }
+        let before = String::from_utf8(bytes).map_err(|_| FileError::NotUtf8 { path: shown() })?;
+        let edit = find_edit(&before, old, new).map_err(|error| FileError::Edit {
+            path: shown(),
+            error,
+        })?;
+        if edit.content.len() > limit {
+            return Err(FileError::ResultTooLarge {
+                path: shown(),
+                limit,
+            });
+        }
+        Ok(PreparedEdit {
+            permissions: metadata.permissions(),
+            path,
+            before,
+            edit,
+        })
+    }
+
+    /// Checks a path for a new file and its content, with every refusal of a creation, and
+    /// creates nothing.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the first writing tool comes with plan 0004, step 7"
+        )
+    )]
+    pub(crate) fn check_new(&self, requested: &str, content: &str) -> Result<NewPath, FileError> {
+        // Every line of the content is shown to the user before it is written.
+        let limit = self.limits.proposal_bytes;
+        // Checked before the path, which the message therefore does not name.
+        if content.len() > limit {
+            return Err(FileError::ContentTooLarge { limit });
+        }
+        let new = self.root.resolve_new(requested)?;
+        let mut target = new.parent().path().to_path_buf();
+        target.extend(new.missing());
+        self.check_sensitive(&target, new.relative())?;
+        if !self.is_visible(new.parent())
+            || IgnoreRules::new(new.parent().path(), self.global_ignore).ignores_new(
+                new.parent().path(),
+                new.missing(),
+                false,
+            )
+        {
+            return Err(FileError::Ignored {
+                path: new.relative().to_owned(),
+            });
+        }
+        Ok(new)
+    }
+
+    /// Checks that `directory` is still where it was resolved: a link put in its place, or in
+    /// place of a directory above it, would make it resolve elsewhere.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the first writing tool comes with plan 0004, step 7"
+        )
+    )]
+    fn check_unmoved(&self, directory: &Path, shown: &str) -> Result<(), FileError> {
+        match fs::canonicalize(directory) {
+            Ok(canonical) if canonical == directory => Ok(()),
+            _ => Err(FileError::Moved {
+                path: shown.to_owned(),
+            }),
+        }
+    }
+
     /// The walker that applies the ignore rules, configured in one place.
     pub(crate) fn walker(&self, start: &Path) -> WalkBuilder {
         let mut walker = WalkBuilder::new(start);
@@ -405,6 +578,426 @@ impl ProjectFiles {
             .sort_by_file_name(Ord::cmp);
         walker
     }
+}
+
+/// A file read and an edit found in it, before anything is written.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the first writing tool comes with plan 0004, step 7"
+    )
+)]
+pub(crate) struct PreparedEdit {
+    /// The file, resolved and checked.
+    pub(crate) path: ProjectPath,
+    /// Its permissions, which the new content keeps.
+    pub(crate) permissions: Permissions,
+    /// Its content before the edit.
+    pub(crate) before: String,
+    /// The edit.
+    pub(crate) edit: Edit,
+}
+
+/// The only type that changes files of the project. Only `ToolContext<WriteProject>` builds
+/// one, because it needs a value of `WriteProject`, which only `contract.rs` can make.
+///
+/// Every write goes to a temporary file in the directory of the target, which is then renamed
+/// over it, so that a crash leaves the old file or the new one, never half of each.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the first writing tool comes with plan 0004, step 7"
+    )
+)]
+pub(crate) struct ProjectWriter<'a> {
+    files: &'a ProjectFiles,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the first writing tool comes with plan 0004, step 7"
+    )
+)]
+impl<'a> ProjectWriter<'a> {
+    pub(crate) fn new(files: &'a ProjectFiles, _level: WriteProject) -> Self {
+        Self { files }
+    }
+
+    /// Replaces the one occurrence of `old` in a file with `new`. The edit is found again in
+    /// the file as it is now, with the same code that built the proposal.
+    pub(crate) fn replace_text(
+        &self,
+        requested: &str,
+        old: &str,
+        new: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Replaced, FileError> {
+        let prepared = self.files.prepare_edit(requested, old, new)?;
+        let target = prepared.path.path();
+        let shown = prepared.path.relative();
+        let write_error = |source| FileError::Write {
+            path: shown.to_owned(),
+            source,
+        };
+        let directory = target.parent().ok_or_else(|| FileError::NotAFile {
+            path: shown.to_owned(),
+        })?;
+        let mut temporary = NamedTempFile::new_in(directory).map_err(write_error)?;
+        temporary
+            .write_all(prepared.edit.content.as_bytes())
+            .map_err(write_error)?;
+        temporary
+            .as_file()
+            .set_permissions(prepared.permissions)
+            .map_err(write_error)?;
+        temporary.as_file().sync_all().map_err(write_error)?;
+        self.files.check_unmoved(directory, shown)?;
+        check(cancel)?;
+        // The commit point: from here on, the call completes even if it is cancelled.
+        temporary
+            .persist(target)
+            .map_err(|error| write_error(error.error))?;
+        Ok(Replaced {
+            path: shown.to_owned(),
+            first_line: prepared.edit.before.start,
+            removed: prepared.edit.before.len(),
+            added: prepared.edit.after.len(),
+        })
+    }
+
+    /// Creates a file that does not exist yet, and the directories missing above it. Never
+    /// replaces a file.
+    pub(crate) fn create(
+        &self,
+        requested: &str,
+        content: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Created, FileError> {
+        let new = self.files.check_new(requested, content)?;
+        let shown = new.relative();
+        let write_error = |source| FileError::Write {
+            path: shown.to_owned(),
+            source,
+        };
+        let Some((name, directories)) = new.missing().split_last() else {
+            return Err(FileError::Path(PathError::Exists {
+                requested: requested.to_owned(),
+            }));
+        };
+        let mut directory = new.parent().path().to_path_buf();
+        // One at a time, each confined again once created, so that a link put in place of
+        // one of them by another program cannot lead out of the root.
+        for missing in directories {
+            directory.push(missing);
+            fs::create_dir(&directory).map_err(write_error)?;
+            self.files.check_unmoved(&directory, shown)?;
+            check(cancel)?;
+        }
+        let mut temporary = NamedTempFile::new_in(&directory).map_err(write_error)?;
+        temporary
+            .write_all(content.as_bytes())
+            .map_err(write_error)?;
+        temporary.as_file().sync_all().map_err(write_error)?;
+        self.files.check_unmoved(&directory, shown)?;
+        check(cancel)?;
+        persist_new(temporary, &directory.join(name), shown)?;
+        Ok(Created {
+            path: shown.to_owned(),
+            lines: content.lines().count(),
+        })
+    }
+}
+
+/// Renames a temporary file to `target` only if nothing has that name, even a file created
+/// a moment before.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the first writing tool comes with plan 0004, step 7"
+    )
+)]
+fn persist_new(temporary: NamedTempFile, target: &Path, shown: &str) -> Result<(), FileError> {
+    temporary
+        .persist_noclobber(target)
+        .map(drop)
+        .map_err(|error| match error.error.kind() {
+            io::ErrorKind::AlreadyExists => FileError::Path(PathError::Exists {
+                requested: shown.to_owned(),
+            }),
+            _ => FileError::Write {
+                path: shown.to_owned(),
+                source: error.error,
+            },
+        })
+}
+
+/// What an edit changed.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the first writing tool comes with plan 0004, step 7"
+    )
+)]
+pub(crate) struct Replaced {
+    /// The file, as inside the project.
+    pub(crate) path: String,
+    /// The first line that changed, numbered from 1.
+    pub(crate) first_line: usize,
+    /// How many lines were removed, and how many were added in their place.
+    pub(crate) removed: usize,
+    pub(crate) added: usize,
+}
+
+/// What a creation made.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the first writing tool comes with plan 0004, step 7"
+    )
+)]
+pub(crate) struct Created {
+    /// The file, as inside the project.
+    pub(crate) path: String,
+    /// How many lines it has.
+    pub(crate) lines: usize,
+}
+
+/// An edit found in the content of a file.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the first writing tool comes with plan 0004, step 7"
+    )
+)]
+pub(crate) struct Edit {
+    /// The whole content after the edit.
+    pub(crate) content: String,
+    /// The lines the edit touches in the content before it, numbered from 1, whole: from the
+    /// line where the replaced text starts to the line where the file is the same again.
+    pub(crate) before: Range<usize>,
+    /// The same lines in the content after the edit. They start at the same line, and may be
+    /// fewer or more. Empty when the edit removes whole lines.
+    pub(crate) after: Range<usize>,
+    /// Whether the file uses `\r\n` line endings.
+    pub(crate) crlf: bool,
+}
+
+/// Finds the one place where `old` occurs in `content` and replaces it with `new`.
+///
+/// Matches that overlap count: `aa` occurs twice in `aaa`. If `old` is not found and the file
+/// uses `\r\n`, it is searched again with every line ending of `old` and `new` as `\r\n`,
+/// because models often write `\n` for a file with Windows line endings.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the first writing tool comes with plan 0004, step 7"
+    )
+)]
+pub(crate) fn find_edit(content: &str, old: &str, new: &str) -> Result<Edit, EditError> {
+    if old.is_empty() {
+        return Err(EditError::Empty);
+    }
+    if old == new {
+        return Err(EditError::Unchanged);
+    }
+    let crlf = content.contains("\r\n");
+    let (start, old, new) = match occurrences(content, old) {
+        (1, Some(start)) => (start, old.to_owned(), new.to_owned()),
+        (0, _) if crlf && old.contains('\n') => {
+            let (old, new) = (to_crlf(old), to_crlf(new));
+            match occurrences(content, &old) {
+                (1, Some(start)) => (start, old, new),
+                (0, _) => return Err(EditError::NotFound),
+                (count, _) => return Err(EditError::Several { count }),
+            }
+        }
+        (0, _) => return Err(EditError::NotFound),
+        (count, _) => return Err(EditError::Several { count }),
+    };
+    let end_before = start + old.len();
+    let end_after = start + new.len();
+    let mut after = String::with_capacity(content.len() - old.len() + new.len());
+    after.push_str(&content[..start]);
+    after.push_str(&new);
+    after.push_str(&content[end_before..]);
+
+    // The lines touched start where the line of the replaced text starts, and end where both
+    // contents reach the end of a line at the same place in the text that follows the edit.
+    let line_start = content[..start].rfind('\n').map_or(0, |at| at + 1);
+    let at_line_end = |text: &str, at: usize| at == 0 || text.as_bytes()[at - 1] == b'\n';
+    let rest = &content[end_before..];
+    let extra = if at_line_end(content, end_before) && at_line_end(&after, end_after) {
+        0
+    } else {
+        rest.find('\n').map_or(rest.len(), |at| at + 1)
+    };
+    let first = 1 + content[..line_start].matches('\n').count();
+    let removed = line_count(&content[line_start..end_before + extra]);
+    let added = line_count(&after[line_start..end_after + extra]);
+    Ok(Edit {
+        content: after,
+        before: first..first + removed,
+        after: first..first + added,
+        crlf,
+    })
+}
+
+/// How many times `pattern` occurs in `content`, counting overlaps, and where it first does.
+fn occurrences(content: &str, pattern: &str) -> (usize, Option<usize>) {
+    // A match starts at a character boundary, and so does the next possible one, one
+    // character of the pattern further.
+    let step = pattern.chars().next().map_or(1, char::len_utf8);
+    let mut count = 0;
+    let mut first = None;
+    let mut from = 0;
+    while let Some(at) = content.get(from..).and_then(|rest| rest.find(pattern)) {
+        let at = from + at;
+        first.get_or_insert(at);
+        count += 1;
+        from = at + step;
+    }
+    (count, first)
+}
+
+/// `text` with every line ending as `\r\n`.
+fn to_crlf(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+/// The number of lines in `text`, where a last line without `\n` counts.
+fn line_count(text: &str) -> usize {
+    let newlines = text.matches('\n').count();
+    if text.is_empty() || text.ends_with('\n') {
+        newlines
+    } else {
+        newlines + 1
+    }
+}
+
+/// The ignore rules that apply to entries under one directory, from the same sources as the
+/// walker of `ignore`, for paths that do not exist yet: a walk cannot reach those, so
+/// `is_visible` cannot answer for them. Directories that do not exist yet hold no ignore files,
+/// so only the files in the directory and above it apply.
+///
+/// The precedence is the walker's (`ignore::dir::Ignore::matched_ignore`): for each kind of
+/// file, the deepest that matches wins, whether it ignores or whitelists; then `.ignore` wins
+/// over `.gitignore`, which wins over `.git/info/exclude`, which wins over the global file.
+/// The walker reads them in every directory up to the root of the file system, because it is
+/// built with `parents(true)`, and here too. A test checks that the two agree on every
+/// existing path of the fixture.
+struct IgnoreRules {
+    /// From the directory up to the root of the file system.
+    levels: Vec<Level>,
+    global: Gitignore,
+}
+
+/// The ignore files of one directory.
+struct Level {
+    ignore: Gitignore,
+    gitignore: Gitignore,
+    exclude: Gitignore,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the first writing tool comes with plan 0004, step 7"
+    )
+)]
+impl IgnoreRules {
+    /// The rules for entries under `directory`, a canonical path. `global` says whether the
+    /// user's global ignore file applies, as for the walker.
+    fn new(directory: &Path, global: bool) -> Self {
+        let levels = directory
+            .ancestors()
+            .map(|dir| Level {
+                ignore: ignore_file(dir, &dir.join(".ignore")),
+                gitignore: ignore_file(dir, &dir.join(".gitignore")),
+                exclude: git_directory(dir).map_or_else(Gitignore::empty, |git| {
+                    ignore_file(dir, &git.join("info").join("exclude"))
+                }),
+            })
+            .collect();
+        // As the walker: errors in the global file leave the rules that could be read.
+        let global = if global {
+            Gitignore::global().0
+        } else {
+            Gitignore::empty()
+        };
+        Self { levels, global }
+    }
+
+    /// Whether a walk would skip `directory` joined with `missing`, or any directory on the
+    /// way. Every missing name but the last is a directory; the last is one if `last_is_dir`.
+    fn ignores_new(&self, directory: &Path, missing: &[String], last_is_dir: bool) -> bool {
+        let mut path = directory.to_path_buf();
+        missing.iter().enumerate().any(|(index, name)| {
+            path.push(name);
+            let is_dir = index + 1 < missing.len() || last_is_dir;
+            self.matched(&path, is_dir).is_ignore()
+        })
+    }
+
+    fn matched(&self, path: &Path, is_dir: bool) -> Match<()> {
+        let deepest = |kind: fn(&Level) -> &Gitignore| {
+            self.levels
+                .iter()
+                .map(|level| kind(level).matched(path, is_dir).map(drop))
+                .find(|found| !found.is_none())
+                .unwrap_or(Match::None)
+        };
+        deepest(|level| &level.ignore)
+            .or(deepest(|level| &level.gitignore))
+            .or(deepest(|level| &level.exclude))
+            .or(self.global.matched(path, is_dir).map(drop))
+    }
+}
+
+/// The rules of one ignore file, matched against paths under `directory`. A file that does not
+/// exist gives no rules, and a file with invalid lines gives the rules of the others, as for
+/// the walker.
+fn ignore_file(directory: &Path, file: &Path) -> Gitignore {
+    let mut builder = GitignoreBuilder::new(directory);
+    if file.is_file() {
+        // Partial errors still add the valid lines.
+        drop(builder.add(file));
+    }
+    builder.build().unwrap_or_else(|_| Gitignore::empty())
+}
+
+/// Where `directory` keeps the files of Git, as the walker finds it: `.git` itself, or, when
+/// `.git` is a file, as in a worktree, the common directory it names. `None` for a worktree
+/// whose files cannot be read, which then has no exclude file, as for the walker.
+fn git_directory(directory: &Path) -> Option<PathBuf> {
+    let dot_git = directory.join(".git");
+    if !dot_git.is_file() {
+        return Some(dot_git);
+    }
+    let first_line = |path: &Path| {
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|text| text.lines().next().map(str::to_owned))
+    };
+    let git_dir = PathBuf::from(first_line(&dot_git)?.strip_prefix("gitdir: ")?);
+    let common = first_line(&git_dir.join("commondir"))?;
+    Some(if common.starts_with('.') {
+        git_dir.join(common)
+    } else {
+        PathBuf::from(common)
+    })
 }
 
 /// The path of a found entry relative to the root, with `/`. `None` if it is not UTF-8,
@@ -746,13 +1339,13 @@ mod tests {
     use super::*;
     use crate::fixture::Fixture;
 
-    fn files(fixture: &Fixture) -> ProjectFiles {
-        let environment = fixture.environment(Limits::default()).unwrap();
+    fn files(fixture: &Fixture, limits: Limits) -> ProjectFiles {
+        let environment = fixture.environment(limits.clone()).unwrap();
         ProjectFiles::new(
             environment.project.unwrap(),
             &environment.protected,
             false,
-            Limits::default(),
+            limits,
         )
     }
 
@@ -775,7 +1368,7 @@ mod tests {
             &fixture.project().join("settings.txt"),
         )
         .unwrap();
-        let files = files(&fixture);
+        let files = files(&fixture, Limits::default());
         for path in [
             ".env",
             "upper/.ENV",
@@ -797,7 +1390,7 @@ mod tests {
     fn the_directories_of_sisifus_are_refused() {
         let fixture = Fixture::new().unwrap();
         fixture.write("app-data/config.toml", b"x").unwrap();
-        let files = files(&fixture);
+        let files = files(&fixture, Limits::default());
         assert_eq!(
             refusal(&files, "app-data/config.toml"),
             r#""app-data/config.toml" is protected: it belongs to Sisifus"#
@@ -838,7 +1431,7 @@ mod tests {
         fixture.write("notes.md", b"x").unwrap();
         fixture.write(".git/info/exclude", b"private/\n").unwrap();
         fixture.write("private/plan.md", b"x").unwrap();
-        let files = files(&fixture);
+        let files = files(&fixture, Limits::default());
 
         for path in [
             "local/secret.txt",
@@ -862,7 +1455,7 @@ mod tests {
     #[test]
     fn gitignore_applies_without_git() {
         let fixture = Fixture::new().unwrap();
-        let files = files(&fixture);
+        let files = files(&fixture, Limits::default());
         fixture.write("no-git/.gitignore", b"out/\n").unwrap();
         fixture.write("no-git/out/x.txt", b"x").unwrap();
         assert!(refusal(&files, "no-git/out/x.txt").contains("is ignored"));
@@ -874,7 +1467,7 @@ mod tests {
         fixture.write("deep/.gitignore", b"*.tmp\n").unwrap();
         fixture.write("deep/scratch.tmp", b"x").unwrap();
         fixture.write("deep/kept.rs", b"x").unwrap();
-        let files = files(&fixture);
+        let files = files(&fixture, Limits::default());
         let root = files.root.path().to_path_buf();
 
         let walked: Vec<String> = files
@@ -905,7 +1498,7 @@ mod tests {
         fixture.write("deep/scratch.tmp", b"x").unwrap();
         fixture.write("deep/kept.rs", b"x").unwrap();
         fixture.write("vendor/x/.git/config", b"GIT").unwrap();
-        let files = files(&fixture);
+        let files = files(&fixture, Limits::default());
         let mut found = Vec::new();
         let end = files
             .walk("", &CancellationToken::new(), |file| {
@@ -941,7 +1534,7 @@ mod tests {
         for n in 0..2000 {
             fixture.write(&format!("many/{n:04}.txt"), b"").unwrap();
         }
-        let files = files(&fixture);
+        let files = files(&fixture, Limits::default());
         let cancel = CancellationToken::new();
         let mut visited = 0;
         let result = files.walk("many", &cancel, |_| {
@@ -956,7 +1549,7 @@ mod tests {
     #[test]
     fn a_cancelled_read_stops() {
         let fixture = Fixture::new().unwrap();
-        let files = files(&fixture);
+        let files = files(&fixture, Limits::default());
         let cancel = CancellationToken::new();
         let mut file = files.open_text("long.txt", &cancel).unwrap();
         cancel.cancel();
@@ -1046,5 +1639,515 @@ mod tests {
 
         let output = Output::new(&limits);
         assert_eq!(output.finish(&["(empty file)".into()]), "(empty file)");
+    }
+
+    fn lines(edit: &Edit) -> (Range<usize>, Range<usize>) {
+        (edit.before.clone(), edit.after.clone())
+    }
+
+    #[test]
+    fn find_edit_replaces_the_one_occurrence() {
+        let edit = find_edit(
+            "fn parse() {}\nparse();\n",
+            "fn parse",
+            "fn parse_arguments",
+        )
+        .unwrap();
+        assert_eq!(edit.content, "fn parse_arguments() {}\nparse();\n");
+        assert_eq!(lines(&edit), (1..2, 1..2));
+        assert!(!edit.crlf);
+    }
+
+    #[test]
+    fn find_edit_needs_exactly_one_occurrence() {
+        assert_eq!(find_edit("abc\n", "x", "y"), Err(EditError::NotFound));
+        assert_eq!(
+            find_edit("parse();\nparse();\n", "parse", "run"),
+            Err(EditError::Several { count: 2 })
+        );
+        // Matches that overlap count.
+        assert_eq!(
+            find_edit("aaa", "aa", "b"),
+            Err(EditError::Several { count: 2 })
+        );
+        assert_eq!(
+            find_edit("ééé", "éé", "e"),
+            Err(EditError::Several { count: 2 })
+        );
+        assert_eq!(find_edit("abc", "", "x"), Err(EditError::Empty));
+        assert_eq!(find_edit("abc", "b", "b"), Err(EditError::Unchanged));
+        // The messages tell the model what to do.
+        assert!(
+            EditError::NotFound
+                .to_string()
+                .contains("Read the file again")
+        );
+        assert!(
+            EditError::Several { count: 3 }
+                .to_string()
+                .contains("occurs 3 times")
+        );
+    }
+
+    #[test]
+    fn find_edit_accepts_lf_for_a_crlf_file() {
+        let content = "one\r\ntwo\r\nthree\r\n";
+        let edit = find_edit(content, "one\ntwo\n", "1\n2\n").unwrap();
+        assert_eq!(edit.content, "1\r\n2\r\nthree\r\n");
+        assert_eq!(lines(&edit), (1..3, 1..3));
+        assert!(edit.crlf);
+        // Text already written with `\r\n` is found as it is.
+        let edit = find_edit(content, "two\r\n", "2\r\n").unwrap();
+        assert_eq!(edit.content, "one\r\n2\r\nthree\r\n");
+        // Only a file with `\r\n` is searched again.
+        assert_eq!(
+            find_edit("one\ntwo\n", "one\r\ntwo", "x"),
+            Err(EditError::NotFound)
+        );
+    }
+
+    #[test]
+    fn find_edit_reports_the_whole_lines_it_touches() {
+        let content = "a\nb\nc\nd\n";
+        // Inside one line.
+        assert_eq!(
+            lines(&find_edit(content, "b", "x\ny").unwrap()),
+            (2..3, 2..4)
+        );
+        // Two lines become one.
+        let edit = find_edit(content, "b\nc", "bc").unwrap();
+        assert_eq!(edit.content, "a\nbc\nd\n");
+        assert_eq!(lines(&edit), (2..4, 2..3));
+        // A whole line removed: the line after it is the same.
+        let edit = find_edit(content, "b\n", "").unwrap();
+        assert_eq!(edit.content, "a\nc\nd\n");
+        assert_eq!(lines(&edit), (2..3, 2..2));
+        // A line joined to the next one touches both.
+        let edit = find_edit(content, "b\n", "z").unwrap();
+        assert_eq!(edit.content, "a\nzc\nd\n");
+        assert_eq!(lines(&edit), (2..4, 2..3));
+        // Lines inserted before a line.
+        let edit = find_edit(content, "c\n", "x\nc\n").unwrap();
+        assert_eq!(lines(&edit), (3..4, 3..5));
+        // The last line, without a line ending.
+        let edit = find_edit("a\nb", "b", "c\nd").unwrap();
+        assert_eq!(edit.content, "a\nc\nd");
+        assert_eq!(lines(&edit), (2..3, 2..4));
+    }
+
+    #[test]
+    fn preparing_an_edit_reads_and_writes_nothing() {
+        let fixture = Fixture::new().unwrap();
+        let files = files(&fixture, Limits::default());
+        let before = tree(&fixture);
+        let prepared = files.prepare_edit("src/lib.rs", "42", "43").unwrap();
+        assert_eq!(prepared.path.relative(), "src/lib.rs");
+        assert_eq!(prepared.before, "pub fn answer() -> u32 {\n    42\n}\n");
+        assert_eq!(
+            prepared.edit.content,
+            "pub fn answer() -> u32 {\n    43\n}\n"
+        );
+        assert_eq!(read(&fixture, "src/lib.rs"), prepared.before);
+        assert_eq!(tree(&fixture), before);
+    }
+
+    fn writer(files: &ProjectFiles) -> ProjectWriter<'_> {
+        ProjectWriter::new(files, WriteProject::for_tests())
+    }
+
+    /// Every path under the scratch directory of the fixture, inside the project and outside,
+    /// without following links.
+    fn tree(fixture: &Fixture) -> Vec<String> {
+        fn visit(directory: &Path, scratch: &Path, found: &mut Vec<String>) {
+            for entry in fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                found.push(
+                    path.strip_prefix(scratch)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                );
+                if fs::symlink_metadata(&path).unwrap().is_dir() {
+                    visit(&path, scratch, found);
+                }
+            }
+        }
+        let scratch = fixture.project().parent().unwrap().to_path_buf();
+        let mut found = Vec::new();
+        visit(&scratch, &scratch, &mut found);
+        found.sort();
+        found
+    }
+
+    fn read(fixture: &Fixture, path: &str) -> String {
+        fs::read_to_string(fixture.project().join(path)).unwrap()
+    }
+
+    #[test]
+    fn an_edit_replaces_the_file() {
+        let fixture = Fixture::new().unwrap();
+        let files = files(&fixture, Limits::default());
+        let before = tree(&fixture);
+        let replaced = writer(&files)
+            .replace_text(
+                "src/lib.rs",
+                "    42\n",
+                "    43\n    + 1\n",
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        assert_eq!(
+            replaced,
+            Replaced {
+                path: "src/lib.rs".into(),
+                first_line: 2,
+                removed: 1,
+                added: 2,
+            }
+        );
+        assert_eq!(
+            read(&fixture, "src/lib.rs"),
+            "pub fn answer() -> u32 {\n    43\n    + 1\n}\n"
+        );
+        // No temporary file is left.
+        assert_eq!(tree(&fixture), before);
+    }
+
+    #[test]
+    fn an_edit_refuses_files_it_cannot_change() {
+        let fixture = Fixture::new().unwrap();
+        let limits = Limits {
+            edit_file_bytes: 64,
+            ..Limits::default()
+        };
+        let files = files(&fixture, limits);
+        let edit = |path: &str, old: &str, new: &str| {
+            writer(&files)
+                .replace_text(path, old, new, &CancellationToken::new())
+                .unwrap_err()
+        };
+        assert!(matches!(edit("src", "a", "b"), FileError::NotAFile { .. }));
+        assert!(matches!(
+            edit("binary.bin", "ELF", "x"),
+            FileError::Binary { .. }
+        ));
+        assert!(matches!(
+            edit("latin1.txt", "caf", "x"),
+            FileError::NotUtf8 { .. }
+        ));
+        assert_eq!(
+            edit("long.txt", "line 1\n", "x").to_string(),
+            r#""long.txt" is larger than 64 bytes, the most a tool edits"#
+        );
+        assert!(matches!(
+            edit("README.md", "tests", &"x".repeat(64)),
+            FileError::ResultTooLarge { .. }
+        ));
+        assert!(matches!(
+            edit("README.md", "missing", "x"),
+            FileError::Edit {
+                error: EditError::NotFound,
+                ..
+            }
+        ));
+        assert_eq!(
+            read(&fixture, "README.md"),
+            "# Fixture\n\nA project for tests.\n"
+        );
+    }
+
+    #[test]
+    fn an_edit_refuses_a_read_only_file() {
+        let fixture = Fixture::new().unwrap();
+        let path = fixture.project().join("README.md");
+        let original = fs::metadata(&path).unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&path, read_only).unwrap();
+        let files = files(&fixture, Limits::default());
+        let error = writer(&files)
+            .replace_text("README.md", "tests", "x", &CancellationToken::new())
+            .unwrap_err();
+        // So that the temporary directory can be removed on Windows.
+        fs::set_permissions(&path, original).unwrap();
+        assert_eq!(
+            error.to_string(),
+            r#""README.md" is read-only, so tools do not change it"#
+        );
+        assert_eq!(
+            read(&fixture, "README.md"),
+            "# Fixture\n\nA project for tests.\n"
+        );
+    }
+
+    #[test]
+    fn an_edit_keeps_the_permissions_of_the_file() {
+        let fixture = Fixture::new().unwrap();
+        let path = fixture.project().join("src/main.rs");
+        sisifus_platform::set_unix_mode(&path, 0o751).unwrap();
+        let mode = sisifus_platform::unix_mode(&path).unwrap();
+        let permissions = fs::metadata(&path).unwrap().permissions();
+        let files = files(&fixture, Limits::default());
+        writer(&files)
+            .replace_text(
+                "src/main.rs",
+                "fn main",
+                "pub fn main",
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions(), permissions);
+        assert_eq!(sisifus_platform::unix_mode(&path).unwrap(), mode);
+    }
+
+    #[test]
+    fn a_cancelled_edit_changes_nothing_and_leaves_no_temporary_file() {
+        let fixture = Fixture::new().unwrap();
+        let files = files(&fixture, Limits::default());
+        let before = tree(&fixture);
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let result = writer(&files).replace_text("src/lib.rs", "42", "43", &cancel);
+        assert!(matches!(result, Err(FileError::Cancelled)), "{result:?}");
+        assert_eq!(
+            read(&fixture, "src/lib.rs"),
+            "pub fn answer() -> u32 {\n    42\n}\n"
+        );
+        assert_eq!(tree(&fixture), before);
+    }
+
+    #[test]
+    fn create_makes_the_file_and_its_directories() {
+        let fixture = Fixture::new().unwrap();
+        let files = files(&fixture, Limits::default());
+        let created = writer(&files)
+            .create(
+                "notes/2026/todo.md",
+                "one\ntwo\n",
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        assert_eq!(
+            created,
+            Created {
+                path: "notes/2026/todo.md".into(),
+                lines: 2,
+            }
+        );
+        assert_eq!(read(&fixture, "notes/2026/todo.md"), "one\ntwo\n");
+        // In an existing directory, and named as the project.
+        writer(&files)
+            .create("project/src/new.rs", "", &CancellationToken::new())
+            .unwrap();
+        assert_eq!(read(&fixture, "src/new.rs"), "");
+    }
+
+    #[test]
+    fn create_never_replaces_a_file() {
+        let fixture = Fixture::new().unwrap();
+        let files = files(&fixture, Limits::default());
+        let error = writer(&files)
+            .create("README.md", "x", &CancellationToken::new())
+            .unwrap_err();
+        assert_eq!(error.to_string(), r#""README.md" already exists"#);
+        assert_eq!(
+            read(&fixture, "README.md"),
+            "# Fixture\n\nA project for tests.\n"
+        );
+    }
+
+    #[test]
+    fn create_does_not_replace_a_file_that_appears_before_the_rename() {
+        let fixture = Fixture::new().unwrap();
+        let mut temporary = NamedTempFile::new_in(fixture.project()).unwrap();
+        temporary.write_all(b"new").unwrap();
+        // Another program creates the file after the checks.
+        fixture.write("race.txt", b"first").unwrap();
+        let before = tree(&fixture);
+        let target = fixture.project().join("race.txt");
+        let error = persist_new(temporary, &target, "race.txt").unwrap_err();
+        assert!(
+            matches!(&error, FileError::Path(PathError::Exists { requested }) if requested == "race.txt"),
+            "{error:?}"
+        );
+        assert_eq!(read(&fixture, "race.txt"), "first");
+        // The temporary file is removed with the error.
+        let after = tree(&fixture);
+        assert!(after.len() < before.len(), "{after:?}");
+        assert!(after.iter().all(|path| !path.contains(".tmp")), "{after:?}");
+    }
+
+    #[test]
+    fn create_refuses_content_over_the_limit_of_a_proposal() {
+        let fixture = Fixture::new().unwrap();
+        let limits = Limits {
+            proposal_bytes: 16,
+            ..Limits::default()
+        };
+        let files = files(&fixture, limits);
+        let before = tree(&fixture);
+        let error = writer(&files)
+            .create("notes/big.txt", &"x".repeat(17), &CancellationToken::new())
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the content is larger than 16 bytes, the most a tool writes at once"
+        );
+        assert_eq!(tree(&fixture), before);
+    }
+
+    #[test]
+    fn a_cancelled_create_writes_no_file() {
+        let fixture = Fixture::new().unwrap();
+        let files = files(&fixture, Limits::default());
+        let mut expected = tree(&fixture);
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let result = writer(&files).create("a/b/c.txt", "x", &cancel);
+        assert!(matches!(result, Err(FileError::Cancelled)), "{result:?}");
+        // The first directory was created before the check, and stays: an accepted limit.
+        expected.push("project/a".into());
+        expected.sort();
+        assert_eq!(tree(&fixture), expected);
+        // Before any directory to create, the temporary file is removed.
+        let result = writer(&files).create("src/c.txt", "x", &cancel);
+        assert!(matches!(result, Err(FileError::Cancelled)), "{result:?}");
+        assert_eq!(tree(&fixture), expected);
+    }
+
+    /// Ignore rules on top of those of the fixture: a directory rule, a whitelist in a deeper
+    /// `.gitignore` and the reverse, `.ignore` over `.gitignore`, and the exclude file.
+    fn write_ignore_rules(fixture: &Fixture) {
+        fixture
+            .write(".gitignore", b"local/\nbuild/\n*.log\n!*.tmp\n")
+            .unwrap();
+        fixture
+            .write(".ignore", b"notes.md\n!special.log\n")
+            .unwrap();
+        fixture.write(".git/info/exclude", b"private/\n").unwrap();
+        fixture
+            .write(
+                "deep/.gitignore",
+                b"generated/\n*.tmp\n!keep.tmp\n!keep.log\n",
+            )
+            .unwrap();
+        fixture
+            .write("deep/sub/.gitignore", b"!generated/\n")
+            .unwrap();
+        for path in [
+            "app.log",
+            "special.log",
+            "notes.md",
+            "private/plan.md",
+            "top.tmp",
+            "deep/generated/out.rs",
+            "deep/scratch.tmp",
+            "deep/keep.tmp",
+            "deep/keep.log",
+            "deep/other.log",
+            "deep/sub/generated/out.rs",
+            "deep/sub/notes.md",
+        ] {
+            fixture.write(path, b"x").unwrap();
+        }
+        fixture.create_dir("empty").unwrap();
+    }
+
+    #[test]
+    fn every_refused_write_changes_nothing() {
+        let fixture = Fixture::new().unwrap();
+        write_ignore_rules(&fixture);
+        let files = files(&fixture, Limits::default());
+        let before = tree(&fixture);
+        let cancel = CancellationToken::new();
+        let refused = |result: Result<(), FileError>, path: &str, expected: &str| {
+            let message = result.unwrap_err().to_string();
+            assert!(message.contains(expected), "{path}: {message}");
+            assert_eq!(tree(&fixture), before, "{path}");
+        };
+        for (path, expected) in [
+            ("../outside/secret.txt", "outside the project"),
+            ("link-outside/secret.txt", "outside the project"),
+            (".env", "is protected"),
+            ("local/secret.txt", "is ignored"),
+            ("deep/scratch.tmp", "is ignored"),
+            ("app.log", "is ignored"),
+        ] {
+            refused(
+                writer(&files)
+                    .replace_text(path, "x", "y", &cancel)
+                    .map(drop),
+                path,
+                expected,
+            );
+        }
+        for (path, expected) in [
+            ("../new.txt", "outside the project"),
+            ("link-outside/new.txt", "outside the project"),
+            ("link-outside/new/deeper.txt", "outside the project"),
+            ("sub/.env", "is protected"),
+            (".git/hooks/pre-commit", "is protected"),
+            ("config/.ssh/id_rsa", "is protected"),
+            ("app-data/config.toml", "is protected"),
+            ("local/new.txt", "is ignored"),
+            ("build/out/x.txt", "is ignored"),
+            ("deep/new.tmp", "is ignored"),
+            ("new.log", "is ignored"),
+            ("deep/generated/new.rs", "is ignored"),
+            ("private/new.md", "is ignored"),
+            ("new/notes.md", "is ignored"),
+            ("link-ignored/new.txt", "is ignored"),
+        ] {
+            refused(
+                writer(&files).create(path, "x", &cancel).map(drop),
+                path,
+                expected,
+            );
+        }
+        // Whitelists apply: deeper ones, and `.ignore` over `.gitignore`.
+        for path in [
+            "new.tmp",
+            "deep/special.log",
+            "deep/sub/keep.tmp",
+            "deep/sub/keep.log",
+            "deep/sub/generated/new.rs",
+        ] {
+            writer(&files)
+                .create(path, "x", &cancel)
+                .unwrap_or_else(|error| panic!("{path}: {error}"));
+        }
+    }
+
+    #[test]
+    fn new_paths_follow_the_same_ignore_rules_as_the_walker() {
+        let fixture = Fixture::new().unwrap();
+        write_ignore_rules(&fixture);
+        let files = files(&fixture, Limits::default());
+        let root = files.root.path().to_path_buf();
+        let mut checked = 0;
+        let mut pending = vec![root.clone()];
+        while let Some(directory) = pending.pop() {
+            let parent = files.root.contains(&directory).unwrap();
+            let rules = IgnoreRules::new(&directory, false);
+            for entry in fs::read_dir(&directory).unwrap() {
+                let entry = entry.unwrap();
+                let kind = entry.file_type().unwrap();
+                // A link resolves to its target, which a walk reaches by another path.
+                if kind.is_symlink() {
+                    continue;
+                }
+                let name = entry.file_name().into_string().unwrap();
+                let path = files.root.contains(&entry.path()).unwrap();
+                let visible = files.is_visible(&path);
+                let predicted = files.is_visible(&parent)
+                    && !rules.ignores_new(&directory, &[name], kind.is_dir());
+                assert_eq!(predicted, visible, "{}", path.relative());
+                checked += 1;
+                if kind.is_dir() {
+                    pending.push(entry.path());
+                }
+            }
+        }
+        assert!(checked > 30, "{checked}");
     }
 }

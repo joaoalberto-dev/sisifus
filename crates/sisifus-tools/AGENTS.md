@@ -19,7 +19,7 @@ files, `docs/adr/0013-project-root.md`.
 | `adapter.rs` | Turns a `BuiltinTool` into the core `Tool`: generates the schema, parses the arguments, cuts the result. |
 | `registry.rs` | `ToolRegistry`: checks names and schemas, rejects duplicates. |
 | `policy.rs` | `AccessPolicy`, and `GRANTED`, the levels allowed by default. `DenyAll`. |
-| `files.rs` | `ProjectFiles`, the only code that reaches the disk: the root, sensitive and ignored files, `TextFile`, and `Output`, which bounds every result. |
+| `files.rs` | `ProjectFiles`, the only code that reaches the disk: the root, sensitive and ignored files, `TextFile`, and `Output`, which bounds every result. `ProjectWriter`, the only code that writes, and `find_edit`, which finds an edit for both the proposal and the write. |
 | `instructions.rs` | `instructions`, the text the model reads before the conversation (ADR 0014), and `Date`, a day in UTC. Its snapshots show the exact text. |
 | `limits.rs` | `Limits`: fixed sizes, smaller in tests. |
 | `tools/` | One file per tool, and `register_all` in `mod.rs`. |
@@ -51,10 +51,11 @@ That is all: no binary, no policy and no document changes. A tool of a level tha
   `docs/adr/0005-tool-permissions.md`.
 - A tool reaches nothing except through its `ToolContext`. Files come from
   `context.blocking(|files, cancel| …)`, which only `ToolContext<ReadProject>` has. It runs off
-  tokio's worker threads and cancels the work when the call is dropped. `clippy.toml` in this crate forbids the file system, processes and the
-  network; CI fails if code here uses them directly. Only `files.rs` and `fixture.rs` carry an
-  `#[expect]` for those lints. If a tool needs something `ProjectFiles` does not offer, add it there,
-  with its tests.
+  tokio's worker threads and cancels the work when the call is dropped. `clippy.toml` in this crate forbids the file system, processes, the
+  network and temporary files; CI fails if code here uses them directly. Only `files.rs` and
+  `fixture.rs` carry an `#[expect]` for those lints. If a tool needs something `ProjectFiles` does
+  not offer, add it there, with its tests. A tool of level `WriteProject` writes only through the
+  `ProjectWriter` that `context.writing(|writer, cancel| …)` gives it.
 - Build every result with `Output`, so that it stays within the limits and its last line tells the
   model how to get the rest.
 - Check the `CancellationToken` in every loop over files or lines.

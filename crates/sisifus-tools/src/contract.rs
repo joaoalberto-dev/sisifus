@@ -12,7 +12,10 @@ use std::{
 pub(crate) use sisifus_core::ToolError;
 use tokio_util::sync::CancellationToken;
 
-use crate::{files::ProjectFiles, limits::Limits};
+use crate::{
+    files::{ProjectFiles, ProjectWriter},
+    limits::Limits,
+};
 
 /// What a tool can reach. The policy grants access levels, not names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -21,6 +24,16 @@ pub(crate) enum Access {
     Pure,
     /// Reads files inside the project root, through `ProjectFiles`.
     ReadProject,
+    /// Creates and changes files inside the project root, through `ProjectWriter`. Never
+    /// granted: every call is asked of the user (ADR 0015).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the first writing tool comes with plan 0004, step 7"
+        )
+    )]
+    WriteProject,
 }
 
 /// An access level as a type, so that a tool receives a [`ToolContext`] that can reach only
@@ -49,6 +62,31 @@ pub(crate) struct ReadProject;
 
 impl Level for ReadProject {
     const ACCESS: Access = Access::ReadProject;
+}
+
+/// The level of a tool that creates or changes files of the project.
+///
+/// Its field is private, so only this module can make a value of it, and `ProjectWriter::new`
+/// requires one: a tool of another level cannot build a writer from the files it reads.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the first writing tool comes with plan 0004, step 7"
+    )
+)]
+pub(crate) struct WriteProject(());
+
+impl Level for WriteProject {
+    const ACCESS: Access = Access::WriteProject;
+}
+
+#[cfg(test)]
+impl WriteProject {
+    /// The capability to write, for tests of `ProjectWriter`.
+    pub(crate) fn for_tests() -> Self {
+        Self(())
+    }
 }
 
 /// A tool written in this crate. One implementation per file in `src/tools/`.
@@ -104,6 +142,28 @@ impl Shared {
     pub(crate) fn running(&self) -> usize {
         self.running.load(Ordering::SeqCst)
     }
+
+    /// Runs `work` on tokio's blocking pool, with the files of the project and a token that
+    /// is cancelled when the returned future is dropped, as the turn loop does when a turn
+    /// is cancelled. The work checks the token and stops at its next check.
+    async fn blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&ProjectFiles, &CancellationToken) -> Result<T, ToolError> + Send + 'static,
+    ) -> Result<T, ToolError> {
+        let files = self
+            .files
+            .clone()
+            .ok_or_else(|| ToolError::ExecutionFailed("this session has no project".into()))?;
+        let cancel = CancellationToken::new();
+        let _cancel_on_drop = cancel.clone().drop_guard();
+        let running = Running::start(&self.running);
+        let task = tokio::task::spawn_blocking(move || {
+            let _running = running;
+            work(&files, &cancel)
+        });
+        task.await
+            .map_err(|_| ToolError::ExecutionFailed("the tool stopped unexpectedly".into()))?
+    }
 }
 
 /// Everything a tool of level `L` may use. A tool gets nothing else: not the session, not the
@@ -137,20 +197,40 @@ impl ToolContext<ReadProject> {
         &self,
         work: impl FnOnce(&ProjectFiles, &CancellationToken) -> Result<T, ToolError> + Send + 'static,
     ) -> Result<T, ToolError> {
-        let files = self
-            .shared
-            .files
-            .clone()
-            .ok_or_else(|| ToolError::ExecutionFailed("this session has no project".into()))?;
-        let cancel = CancellationToken::new();
-        let _cancel_on_drop = cancel.clone().drop_guard();
-        let running = Running::start(&self.shared.running);
-        let task = tokio::task::spawn_blocking(move || {
-            let _running = running;
-            work(&files, &cancel)
-        });
-        task.await
-            .map_err(|_| ToolError::ExecutionFailed("the tool stopped unexpectedly".into()))?
+        self.shared.blocking(work).await
+    }
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the first writing tool comes with plan 0004, step 7"
+    )
+)]
+impl ToolContext<WriteProject> {
+    /// Like [`ToolContext::<ReadProject>::blocking`]: reads the files of the project.
+    pub(crate) async fn blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&ProjectFiles, &CancellationToken) -> Result<T, ToolError> + Send + 'static,
+    ) -> Result<T, ToolError> {
+        self.shared.blocking(work).await
+    }
+
+    /// Runs `work` like `blocking`, with a `ProjectWriter`, the only type that changes files.
+    /// The work counts as running, and is cancelled when the returned future is dropped,
+    /// until the writer reaches the point where a change is committed.
+    pub(crate) async fn writing<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&ProjectWriter<'_>, &CancellationToken) -> Result<T, ToolError>
+        + Send
+        + 'static,
+    ) -> Result<T, ToolError> {
+        self.shared
+            .blocking(move |files, cancel| {
+                work(&ProjectWriter::new(files, WriteProject(())), cancel)
+            })
+            .await
     }
 }
 
@@ -167,5 +247,39 @@ impl Running {
 impl Drop for Running {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{conformance::block_on, fixture::Fixture};
+
+    #[test]
+    fn a_writing_context_reads_and_writes_as_running_work() {
+        let fixture = Fixture::new().unwrap();
+        let environment = fixture.environment(Limits::default()).unwrap();
+        let files = ProjectFiles::new(
+            environment.project.unwrap(),
+            &environment.protected,
+            false,
+            Limits::default(),
+        );
+        let shared = Arc::new(Shared::new(Limits::default(), Some(files)));
+        let context = ToolContext::<WriteProject>::new(Arc::clone(&shared));
+        assert_eq!(<WriteProject as Level>::ACCESS, Access::WriteProject);
+
+        let created = block_on(
+            context.writing(|writer, cancel| Ok(writer.create("notes.md", "hello\n", cancel)?)),
+        )
+        .unwrap();
+        assert_eq!(created.lines, 1);
+        let line = block_on(context.blocking(|files, cancel| {
+            let mut file = files.open_text("notes.md", cancel)?;
+            Ok(file.next_line(cancel)?.map(|line| line.text))
+        }))
+        .unwrap();
+        assert_eq!(line.as_deref(), Some("hello"));
+        assert_eq!(shared.running(), 0);
     }
 }

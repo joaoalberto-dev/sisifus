@@ -35,6 +35,14 @@ pub(crate) struct Limits {
     /// How long a walk over the project may take. A walk that reaches it returns what it
     /// found, with a note.
     pub(crate) walk_time: Duration,
+    /// The largest file an edit reads, in bytes, and the largest it may make the file. The
+    /// whole file is read and written again, so this bounds the memory and the time of one
+    /// edit.
+    pub(crate) edit_file_bytes: usize,
+    /// The most text the lines of a proposal may hold, in bytes. Every line of it is shown to
+    /// the user, who must read it, and drawn by the window in one frame. A call that would
+    /// show more is refused without asking.
+    pub(crate) proposal_bytes: usize,
 }
 
 impl Default for Limits {
@@ -52,6 +60,8 @@ impl Default for Limits {
             regex_bytes: 1024 * 1024,
             list_entries: 500,
             walk_time: Duration::from_secs(30),
+            edit_file_bytes: 4 * 1024 * 1024,
+            proposal_bytes: 256 * 1024,
         }
     }
 }

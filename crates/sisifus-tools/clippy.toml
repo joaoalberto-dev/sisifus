@@ -32,6 +32,7 @@ disallowed-types = [
     { path = "ignore::Walk", reason = "walks go through the files of the project, which apply its limits", allow-invalid = true },
     { path = "ignore::WalkBuilder", reason = "walks go through the files of the project, which apply its limits", allow-invalid = true },
     { path = "ignore::WalkParallel", reason = "walks go through the files of the project, which apply its limits", allow-invalid = true },
+    { path = "tempfile::NamedTempFile", reason = "tools write only through the writer of the project" },
 ]
 
 disallowed-methods = [
@@ -83,4 +84,5 @@ disallowed-methods = [
     { path = "tokio::fs::set_permissions", reason = "tools do not write", allow-invalid = true },
     { path = "sisifus_platform::write_private", reason = "tools do not write" },
     { path = "sisifus_platform::shell_command", reason = "tools do not run processes" },
+    { path = "tempfile::tempfile", reason = "tools write only through the writer of the project" },
 ]

@@ -144,11 +144,17 @@ Every call goes through a `PermissionPolicy`, and the default policy denies ever
 from one call, `sisifus_tools::toolbox`, and name no tool. Each tool declares an access level, and
 the policy allows a call only if that level is granted: today `Pure`, for tools that compute from
 their arguments, such as `echo`, and `ReadProject`, for tools that read the project, such as
-`read_file`, `list_directory`, `find_files` and `search_text` ([ADR 0012](docs/adr/0012-tool-contract.md)). A clippy configuration keeps the code of
-`sisifus-tools` from reaching the disk, processes or the network except through `ProjectFiles`,
-which reads only inside the project root and refuses sensitive files, such as `.env` and keys, and
-files that `.gitignore` excludes ([ADR 0013](docs/adr/0013-project-root.md)). A session without a
-project root gets no file tools.
+`read_file`, `list_directory`, `find_files` and `search_text` ([ADR 0012](docs/adr/0012-tool-contract.md)). A third level, `WriteProject`, for tools
+that create or change files, is never granted ([ADR 0015](docs/adr/0015-ask-before-writing.md)),
+and no tool has it yet. A tool receives a context of its level, and only the context of
+`WriteProject` holds a `ProjectWriter`, the only code that writes. A clippy configuration keeps the
+code of `sisifus-tools` from reaching the disk, processes or the network except through
+`ProjectFiles`, which works only inside the project root and refuses sensitive files, such as
+`.env` and keys, and files that `.gitignore` excludes ([ADR 0013](docs/adr/0013-project-root.md)).
+`ProjectWriter` writes with the same refusals: it edits only UTF-8 text files that are not
+read-only, writes each change to a temporary file in the same directory and renames it over the
+target, so that a crash leaves the old file or the new one, and creates a file only where no file
+has that name. A session without a project root gets no file tools.
 
 ## Logging
 
