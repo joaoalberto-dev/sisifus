@@ -19,13 +19,14 @@ sisifus-core.workspace = true
 sisifus-platform.workspace = true
 sisifus-store.workspace = true
 sisifus-tools.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "sync"] }
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+serde_json.workspace = true
 sisifus-providers.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "net"] }

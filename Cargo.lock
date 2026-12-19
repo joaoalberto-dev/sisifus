@@ -5427,6 +5427,7 @@ dependencies = [
  "insta",
  "rpassword",
  "secrecy",
+ "serde_json",
  "sisifus-config",
  "sisifus-core",
  "sisifus-platform",

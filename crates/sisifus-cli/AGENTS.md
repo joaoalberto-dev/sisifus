@@ -17,7 +17,10 @@ the quickest way to try a change in the loop.
 - Open the project root and connect before creating the session log, so that a refused root or a
   mistake in the configuration leaves no file. `--root` chooses the root; without it, the current
   directory.
-- Output goes through `tracing`. Printing is denied by a lint.
+- Output goes through `tracing`. Printing is denied by a lint. The one exception is the approval
+  prompt of `src/approver.rs`, a question to the user rather than a log: it writes to stderr with
+  `writeln!`. It exists only when stdin and stderr are terminals; otherwise the model is offered
+  no tool that changes files.
 
 ## Tests
 

@@ -1,12 +1,14 @@
 //! Runs one turn and logs every event, or manages the saved keys.
 //!
-//! `arguments.rs` has the usage. `RUST_LOG` selects what is logged.
+//! `arguments.rs` has the usage. `RUST_LOG` selects what is logged. When stdin and stderr are
+//! terminals, `approver.rs` asks before a tool changes a file.
 
+mod approver;
 mod arguments;
 
 use std::{
     ffi::OsString,
-    io::{self, BufRead, IsTerminal},
+    io::{self, BufRead, BufReader, IsTerminal},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -17,10 +19,11 @@ use sisifus_config::{Directories, Selection};
 use sisifus_core::{EventSink, Provider, Session, SessionEvent, SinkError, TurnOutcome};
 use sisifus_platform::{AppDirs, ProjectRoot, check_root, home_dir, system_name};
 use sisifus_store::SessionLog;
-use sisifus_tools::{Date, ToolEnvironment};
+use sisifus_tools::{Approver, Date, ToolEnvironment};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
+use approver::TerminalApprover;
 use arguments::Command;
 
 #[tokio::main]
@@ -54,8 +57,15 @@ async fn main() -> anyhow::Result<()> {
                 None => std::env::current_dir().context("could not read the current directory")?,
             };
             let cancel = cancel_on_interrupt();
-            let (outcome, log) =
-                run_turn(&directories, &selection, &directory, message, &cancel).await?;
+            let (outcome, log) = run_turn(
+                &directories,
+                &selection,
+                &directory,
+                message,
+                terminal_approver(),
+                &cancel,
+            )
+            .await?;
             tracing::info!(path = %log.path().display(), "session saved");
             anyhow::ensure!(outcome != TurnOutcome::Failed, "the turn failed");
         }
@@ -87,6 +97,18 @@ fn cancel_on_interrupt() -> CancellationToken {
         }
     });
     cancel
+}
+
+/// Asks on the terminal before a change, if there is someone there to answer: only when both
+/// stdin and stderr are terminals.
+fn terminal_approver() -> Option<Arc<dyn Approver>> {
+    if !(io::stdin().is_terminal() && io::stderr().is_terminal()) {
+        return None;
+    }
+    Some(Arc::new(TerminalApprover::new(
+        BufReader::new(io::stdin()),
+        io::stderr(),
+    )))
 }
 
 /// Asks for a key without showing it. If the input is not a terminal, reads its first line,
@@ -131,6 +153,7 @@ async fn run_turn(
     selection: &Selection,
     directory: &Path,
     message: String,
+    approver: Option<Arc<dyn Approver>>,
     cancel: &CancellationToken,
 ) -> anyhow::Result<(TurnOutcome, SessionLog)> {
     let root = open_project(directory, directories)?;
@@ -150,6 +173,7 @@ async fn run_turn(
         Some(root.as_str()),
         instructions,
         environment,
+        approver,
         connection.provider,
         message,
         cancel,
@@ -157,17 +181,30 @@ async fn run_turn(
     .await
 }
 
+/// Runs one turn. Without an approver, the model is offered no tool that changes files.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the turn, and tests pass each one"
+)]
 async fn run(
     sessions: &Path,
     project_root: Option<&str>,
     instructions: String,
     environment: ToolEnvironment,
+    approver: Option<Arc<dyn Approver>>,
     provider: Arc<dyn Provider>,
     message: String,
     cancel: &CancellationToken,
 ) -> anyhow::Result<(TurnOutcome, SessionLog)> {
     let log = SessionLog::create(sessions, project_root, &instructions)
         .context("could not create the session log")?;
+    let environment = match approver {
+        Some(approver) => environment.with_approver(approver),
+        None => {
+            tracing::info!("file editing is off, because nobody can approve a change here");
+            environment
+        }
+    };
     let toolbox = sisifus_tools::toolbox(environment)?;
     let mut session = Session::new(
         log.id().clone(),
@@ -216,6 +253,7 @@ mod tests {
             None,
             "Demo instructions.".into(),
             ToolEnvironment::default(),
+            None,
             Arc::new(FakeProvider::demo()),
             "Hello!".into(),
             &CancellationToken::new(),
@@ -252,6 +290,7 @@ mod tests {
             &Selection::default(),
             scratch.path(),
             "hi".into(),
+            None,
             &CancellationToken::new(),
         )
         .await
@@ -269,6 +308,7 @@ mod tests {
             &Selection::default(),
             &scratch.path().join("missing"),
             "hi".into(),
+            None,
             &CancellationToken::new(),
         )
         .await
@@ -289,6 +329,7 @@ mod tests {
             &Selection::default(),
             &project(&scratch),
             "hi".into(),
+            None,
             &CancellationToken::new(),
         )
         .await
@@ -302,12 +343,9 @@ mod tests {
         assert!(!directories.data.exists());
     }
 
-    /// From the configuration file and a saved key to the reply in the log, with a server
-    /// inside the test.
-    #[tokio::test]
-    async fn the_configured_provider_answers_with_a_saved_key() {
-        let scratch = TempDir::new().unwrap();
-        let directories = directories(&scratch);
+    /// A configuration whose provider is a server inside the test, with a saved key.
+    async fn configure_local(scratch: &TempDir) -> (Directories, TcpListener) {
+        let directories = directories(scratch);
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
         fs::create_dir_all(&directories.config).unwrap();
         fs::write(
@@ -332,24 +370,41 @@ mod tests {
             .unwrap()
             .save_key("local", &key)
             .unwrap();
+        (directories, server)
+    }
 
-        let answer = async {
-            let (mut socket, _) = server.accept().await.unwrap();
-            let mut request = Vec::new();
-            while !request.ends_with(b"}") {
-                assert_ne!(socket.read_buf(&mut request).await.unwrap(), 0);
-            }
-            let response = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
-                data: {\"choices\":[{\"delta\":{\"content\":\"Hello!\"},\
-                \"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
-            socket.write_all(response.as_bytes()).await.unwrap();
-            String::from_utf8(request).unwrap()
-        };
+    /// Answers one request with `Hello!`, and returns the request.
+    async fn answer_once(server: &TcpListener) -> String {
+        let (mut socket, _) = server.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"}") {
+            assert_ne!(socket.read_buf(&mut request).await.unwrap(), 0);
+        }
+        let response = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+            data: {\"choices\":[{\"delta\":{\"content\":\"Hello!\"},\
+            \"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        socket.write_all(response.as_bytes()).await.unwrap();
+        String::from_utf8(request).unwrap()
+    }
+
+    /// From the configuration file and a saved key to the reply in the log, with a server
+    /// inside the test.
+    #[tokio::test]
+    async fn the_configured_provider_answers_with_a_saved_key() {
+        let scratch = TempDir::new().unwrap();
+        let (directories, server) = configure_local(&scratch).await;
         let cancel = CancellationToken::new();
         let selection = Selection::default();
         let project = project(&scratch);
-        let turn = run_turn(&directories, &selection, &project, "hi".into(), &cancel);
-        let (request, result) = tokio::join!(answer, turn);
+        let turn = run_turn(
+            &directories,
+            &selection,
+            &project,
+            "hi".into(),
+            None,
+            &cancel,
+        );
+        let (request, result) = tokio::join!(answer_once(&server), turn);
         let (outcome, log) = result.unwrap();
 
         assert!(
@@ -386,6 +441,38 @@ mod tests {
             "{request}"
         );
         assert!(!request.contains(root.as_str()), "{request}");
+    }
+
+    /// The model is offered the tools that change files only when someone can approve each
+    /// change.
+    #[tokio::test]
+    async fn writing_tools_are_offered_only_with_an_approver() {
+        let approver: Arc<dyn Approver> = Arc::new(TerminalApprover::new(&b""[..], io::sink()));
+        for (approver, offered) in [(None, false), (Some(approver), true)] {
+            let scratch = TempDir::new().unwrap();
+            let (directories, server) = configure_local(&scratch).await;
+            let project = project(&scratch);
+            let cancel = CancellationToken::new();
+            let selection = Selection::default();
+            let turn = run_turn(
+                &directories,
+                &selection,
+                &project,
+                "hi".into(),
+                approver,
+                &cancel,
+            );
+            let (request, result) = tokio::join!(answer_once(&server), turn);
+            assert_eq!(result.unwrap().0, TurnOutcome::Completed);
+            assert!(request.contains(r#""name":"read_file""#), "{request}");
+            for tool in ["edit_file", "create_file"] {
+                assert_eq!(
+                    request.contains(&format!(r#""name":"{tool}""#)),
+                    offered,
+                    "{tool}: {request}"
+                );
+            }
+        }
     }
 
     /// The CLI shows events with `Debug`. A file read by a tool must not be able to send

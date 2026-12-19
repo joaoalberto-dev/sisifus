@@ -10,8 +10,10 @@ a desktop interface built on [GPUI](https://gpui.rs). It targets Windows, macOS 
 
 This is an early version. It talks to real models through [OpenRouter](https://openrouter.ai) or
 through [Ollama](https://ollama.com) on your machine. Its tools read the files of the project, never
-outside it, and skip what `.gitignore` excludes and files that may hold keys, such as `.env`. No
-tool writes or runs anything.
+outside it, and skip what `.gitignore` excludes and files that may hold keys, such as `.env`. In
+`sisifus-cli`, run in a terminal, the model can also edit a file or create a new one, with the
+same limits: each change is shown first, and is made only if you answer `y`. No tool runs
+anything.
 
 ## Requirements
 
