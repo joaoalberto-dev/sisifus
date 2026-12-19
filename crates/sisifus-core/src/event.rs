@@ -108,6 +108,7 @@ pub enum TurnOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DecidedBy;
 
     #[test]
     fn events_survive_json() {
@@ -142,8 +143,31 @@ mod tests {
             SessionEvent::ToolCallDecision {
                 turn_id,
                 call_id: call_id.clone(),
+                decision: PermissionDecision::Allow {
+                    by: DecidedBy::Policy,
+                },
+            },
+            SessionEvent::ToolCallDecision {
+                turn_id,
+                call_id: call_id.clone(),
+                decision: PermissionDecision::Allow {
+                    by: DecidedBy::User,
+                },
+            },
+            SessionEvent::ToolCallDecision {
+                turn_id,
+                call_id: call_id.clone(),
                 decision: PermissionDecision::Deny {
                     reason: "no".into(),
+                    by: DecidedBy::Policy,
+                },
+            },
+            SessionEvent::ToolCallDecision {
+                turn_id,
+                call_id: call_id.clone(),
+                decision: PermissionDecision::Deny {
+                    reason: "refused".into(),
+                    by: DecidedBy::User,
                 },
             },
             SessionEvent::ToolResult {
@@ -201,6 +225,46 @@ mod tests {
             SessionEvent::SessionStarted {
                 project_root: Some("/home/ana/app".into()),
                 instructions: String::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_log_written_before_decided_by_is_still_read() {
+        let allow: SessionEvent = serde_json::from_value(serde_json::json!({
+            "type": "tool_call_decision",
+            "turn_id": 1,
+            "call_id": "call-1",
+            "decision": {"decision": "allow"},
+        }))
+        .unwrap();
+        let deny: SessionEvent = serde_json::from_value(serde_json::json!({
+            "type": "tool_call_decision",
+            "turn_id": 1,
+            "call_id": "call-1",
+            "decision": {"decision": "deny", "reason": "no"},
+        }))
+        .unwrap();
+
+        assert_eq!(
+            allow,
+            SessionEvent::ToolCallDecision {
+                turn_id: TurnId::FIRST,
+                call_id: ToolCallId::new("call-1"),
+                decision: PermissionDecision::Allow {
+                    by: DecidedBy::Policy,
+                },
+            }
+        );
+        assert_eq!(
+            deny,
+            SessionEvent::ToolCallDecision {
+                turn_id: TurnId::FIRST,
+                call_id: ToolCallId::new("call-1"),
+                decision: PermissionDecision::Deny {
+                    reason: "no".into(),
+                    by: DecidedBy::Policy,
+                },
             }
         );
     }

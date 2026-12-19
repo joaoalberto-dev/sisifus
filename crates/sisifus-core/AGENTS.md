@@ -23,6 +23,9 @@ it to the outside.
 - `SessionEvent`, and every type inside it, is written to disk. Changing how they serialize changes
   the file format: see `docs/adr/0004-session-event-log.md` and, before version 1.0,
   `docs/adr/0008-unstable-log-format.md`.
+- A field added to a type that is logged takes `#[serde(default)]`, so that logs written before it
+  existed still read. `PermissionDecision`'s `by` is the example: a decision without it reads as
+  `by: policy`.
 - Traits return boxed futures and streams, because sessions hold them as `dyn` objects.
 - A session's instructions go into every `ProviderRequest`, apart from the history. They are not a
   `Message`: nothing that walks the history has to know about them. See

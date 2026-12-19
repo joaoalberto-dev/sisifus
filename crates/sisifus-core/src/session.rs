@@ -311,7 +311,7 @@ impl Session {
             call_id: call.id.clone(),
             decision: decision.clone(),
         })?;
-        if let PermissionDecision::Deny { reason } = decision {
+        if let PermissionDecision::Deny { reason, .. } = decision {
             tracing::info!(%reason, "tool call denied");
             return Ok(ToolOutcome::Denied { reason });
         }

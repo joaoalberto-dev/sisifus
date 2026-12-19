@@ -14,8 +14,8 @@ use std::{env, sync::Arc, time::Duration};
 
 use futures::future::BoxFuture;
 use sisifus_core::{
-    PermissionDecision, PermissionPolicy, Session, SessionEvent, SessionId, Tool, ToolCall,
-    ToolError, ToolSet, ToolSpec, TurnOutcome,
+    DecidedBy, PermissionDecision, PermissionPolicy, Session, SessionEvent, SessionId, Tool,
+    ToolCall, ToolError, ToolSet, ToolSpec, TurnOutcome,
 };
 use sisifus_providers::{OpenAiCompatible, OpenAiCompatibleSettings};
 use tokio_util::sync::CancellationToken;
@@ -66,7 +66,9 @@ struct AllowAll;
 
 impl PermissionPolicy for AllowAll {
     fn decide<'a>(&'a self, _call: &'a ToolCall) -> BoxFuture<'a, PermissionDecision> {
-        Box::pin(std::future::ready(PermissionDecision::Allow))
+        Box::pin(std::future::ready(PermissionDecision::Allow {
+            by: DecidedBy::Policy,
+        }))
     }
 }
 
