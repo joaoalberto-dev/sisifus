@@ -1,6 +1,6 @@
 # 0015. Ask the user before a tool writes to the project
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-19
 
 ## Context

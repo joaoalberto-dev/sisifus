@@ -4,8 +4,8 @@ Sisifus is an AI harness written in Rust: a loop that talks to a language model 
 tools the model requests, with a desktop interface built on GPUI. It runs on Windows, macOS and
 Linux. Today the loop is complete, both binaries talk to real models, and the tools read the files
 of the project: `read_file`, `list_directory`, `find_files` and `search_text`. Two tools write,
-`edit_file` and `create_file`, and only after the user approves each call; today only the CLI, in
-a terminal, can ask. No tool runs anything.
+`edit_file` and `create_file`, and only after the user approves each call, in the window or on the
+terminal. No tool runs anything.
 
 Read [`ARCHITECTURE.md`](ARCHITECTURE.md) before your first change, and the `AGENTS.md` of the
 crate you are changing.

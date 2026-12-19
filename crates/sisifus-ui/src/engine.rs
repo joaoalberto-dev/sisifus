@@ -1,12 +1,12 @@
 //! The tokio side of the application: owns the session and runs its turns.
 
-use std::path::PathBuf;
+use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
 
 use sisifus_config::Connection;
-use sisifus_core::{EventSink, Session, SessionEvent, SinkError};
+use sisifus_core::{EventSink, Session, SessionEvent, SinkError, ToolCall, ToolCallId};
 use sisifus_platform::{ProjectRoot, system_name};
 use sisifus_store::SessionLog;
-use sisifus_tools::{Date, ToolEnvironment};
+use sisifus_tools::{Approval, Approver, Date, Proposal, ToolEnvironment};
 use tokio::{
     runtime::Runtime,
     sync::{mpsc, oneshot},
@@ -45,6 +45,14 @@ pub(crate) enum EngineMessage {
     },
     /// Something happened in the session. It is already on disk.
     Event(SessionEvent),
+    /// A tool wants to change a file. The turn waits for the answer on `reply`. Dropping it
+    /// without an answer refuses the change.
+    Approval {
+        /// The call, whose row the proposal goes under.
+        call_id: ToolCallId,
+        proposal: Proposal,
+        reply: oneshot::Sender<Approval>,
+    },
     /// The engine cannot go on. No message follows.
     Failed(String),
 }
@@ -143,7 +151,11 @@ async fn run(
         project.as_ref().ok().map(ProjectRoot::as_str),
         &instructions,
     )?;
-    let environment = ToolEnvironment::new(project.as_ref().ok().cloned(), protected);
+    let approver = WindowApprover {
+        messages: messages.clone(),
+    };
+    let environment = ToolEnvironment::new(project.as_ref().ok().cloned(), protected)
+        .with_approver(Arc::new(approver));
     let project = project.map(|root| root.as_str().to_owned());
     tracing::info!(provider_id, model, path = %log.path().display(), "session started");
 
@@ -169,6 +181,35 @@ async fn run(
             .await?;
     }
     Ok(())
+}
+
+/// Asks the window before a tool changes a file.
+struct WindowApprover {
+    messages: mpsc::UnboundedSender<EngineMessage>,
+}
+
+impl Approver for WindowApprover {
+    fn ask<'a>(
+        &'a self,
+        call: &'a ToolCall,
+        proposal: Proposal,
+    ) -> Pin<Box<dyn Future<Output = Approval> + Send + 'a>> {
+        let (reply, answer) = oneshot::channel();
+        let message = EngineMessage::Approval {
+            call_id: call.id.clone(),
+            proposal,
+            reply,
+        };
+        // If the window is gone, nobody can allow the change.
+        let sent = self.messages.send(message).is_ok();
+        Box::pin(async move {
+            if !sent {
+                return Approval::Refuse;
+            }
+            // The window dropped the question without an answer: it closed, or the turn ended.
+            answer.await.unwrap_or(Approval::Refuse)
+        })
+    }
 }
 
 /// Persists each event before the interface hears of it.
@@ -309,6 +350,68 @@ mod tests {
 
         assert!(engine.handle.start_turn("hi".into()).is_none());
         assert!(!sessions.exists());
+    }
+
+    fn call() -> ToolCall {
+        ToolCall {
+            id: ToolCallId::new("call-1"),
+            name: "edit_file".into(),
+            arguments: Default::default(),
+        }
+    }
+
+    fn proposal() -> Proposal {
+        Proposal {
+            path: "a.txt".into(),
+            summary: "Create a.txt".into(),
+            lines: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_window_answers_through_the_reply() {
+        let runtime = Runtime::new().unwrap();
+        let (messages, mut received) = mpsc::unbounded_channel();
+        let approver = WindowApprover { messages };
+        let call = call();
+
+        let answer = runtime.block_on(async {
+            let asking = approver.ask(&call, proposal());
+            let Some(EngineMessage::Approval {
+                call_id,
+                proposal,
+                reply,
+            }) = received.recv().await
+            else {
+                panic!("no question");
+            };
+            assert_eq!(call_id, ToolCallId::new("call-1"));
+            assert_eq!(proposal.summary, "Create a.txt");
+            reply.send(Approval::Allow).unwrap();
+            asking.await
+        });
+        assert_eq!(answer, Approval::Allow);
+    }
+
+    #[test]
+    fn a_question_dropped_without_an_answer_refuses() {
+        let runtime = Runtime::new().unwrap();
+        let (messages, mut received) = mpsc::unbounded_channel();
+        let approver = WindowApprover { messages };
+        let call = call();
+
+        let answer = runtime.block_on(async {
+            let asking = approver.ask(&call, proposal());
+            // The window takes the question, then closes.
+            drop(received.recv().await);
+            asking.await
+        });
+        assert_eq!(answer, Approval::Refuse);
+
+        // The window is already gone.
+        drop(received);
+        let answer = runtime.block_on(approver.ask(&call, proposal()));
+        assert_eq!(answer, Approval::Refuse);
     }
 
     #[test]

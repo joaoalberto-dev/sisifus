@@ -69,8 +69,9 @@ does it request tools? ── no ──▶ TurnFinished   │
    │ yes: for each call                         │
    │  ToolCallRequested                         │
    ▼                                            │
-policy decides                                  │
-   │  ToolCallDecision                          │
+policy decides; for a tool that writes, it      │
+shows the change and asks the user              │
+   │  ToolCallDecision, with who decided        │
    ├─ deny ───▶ outcome "denied"                │
    └─ allow ──▶ run the tool                    │
    │  ToolResult                                │

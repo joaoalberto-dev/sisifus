@@ -5,14 +5,15 @@ use std::time::Duration;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FollowMode,
     InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Render, SharedString,
-    Styled, Task, Window, div, list,
+    Styled, Task, Window, div, list, prelude::FluentBuilder,
 };
-use sisifus_core::{SessionEvent, ToolOutcome};
-use tokio::sync::mpsc;
+use sisifus_core::{SessionEvent, ToolCallId, ToolOutcome};
+use sisifus_tools::{Approval, Proposal, ProposalLine};
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    actions::{CHAT_CONTEXT, CancelTurn, Submit},
+    actions::{APPROVAL_CONTEXT, ApproveCall, CHAT_CONTEXT, CancelTurn, RefuseCall, Submit},
     engine::{EngineHandle, EngineMessage},
     text_input::TextInput,
     theme::Theme,
@@ -35,6 +36,14 @@ enum State {
     Stopped,
 }
 
+/// A change that a tool proposed, waiting for the user's answer.
+struct PendingApproval {
+    call_id: ToolCallId,
+    proposal: Proposal,
+    /// Sending does not block, so answering never makes the window wait.
+    reply: oneshot::Sender<Approval>,
+}
+
 pub(crate) struct ChatView {
     engine: EngineHandle,
     transcript: Transcript,
@@ -45,6 +54,10 @@ pub(crate) struct ChatView {
     turn: Option<CancellationToken>,
     /// Whether the last thing the model did was to start reasoning.
     thinking: bool,
+    /// The change waiting for an answer, shown under the row of its call.
+    pending: Option<PendingApproval>,
+    /// How the status line names the key that allows a change.
+    approve_key: &'static str,
     /// Receives engine messages. Dropping the view drops the task, which stops it.
     _receiver: Task<()>,
 }
@@ -81,6 +94,8 @@ impl ChatView {
             state: State::Starting,
             turn: None,
             thinking: false,
+            pending: None,
+            approve_key: approve_key(cx),
             _receiver: receiver,
         }
     }
@@ -106,13 +121,37 @@ impl ChatView {
                     self.thinking = matches!(event, SessionEvent::ReasoningStarted { .. });
                     if matches!(event, SessionEvent::TurnFinished { .. }) {
                         self.turn = None;
+                        // The turn no longer waits for it, if it ever did.
+                        if let Some(index) = self.clear_pending() {
+                            first_changed = first_changed.min(index);
+                        }
                     }
                     self.transcript.apply(event)
+                }
+                EngineMessage::Approval {
+                    call_id,
+                    proposal,
+                    reply,
+                } => {
+                    // One question at a time: an older one is refused by being dropped.
+                    if let Some(index) = self.clear_pending() {
+                        first_changed = first_changed.min(index);
+                    }
+                    self.thinking = false;
+                    self.pending = Some(PendingApproval {
+                        call_id,
+                        proposal,
+                        reply,
+                    });
+                    self.pending_row()
                 }
                 EngineMessage::Failed(message) => {
                     self.state = State::Stopped;
                     self.turn = None;
                     self.thinking = false;
+                    if let Some(index) = self.clear_pending() {
+                        first_changed = first_changed.min(index);
+                    }
                     Some(self.transcript.push_error(message))
                 }
             };
@@ -147,6 +186,44 @@ impl ChatView {
         cx.notify();
     }
 
+    /// The row of the call whose change waits for an answer.
+    fn pending_row(&self) -> Option<usize> {
+        let pending = self.pending.as_ref()?;
+        self.transcript.items().iter().rposition(
+            |item| matches!(item, Item::Tool { call_id, .. } if *call_id == pending.call_id),
+        )
+    }
+
+    /// Forgets the pending change without answering, which refuses it if anyone still waits.
+    /// Returns the row that showed it.
+    fn clear_pending(&mut self) -> Option<usize> {
+        let row = self.pending_row();
+        self.pending = None;
+        row
+    }
+
+    /// Sends the answer about the pending change, and stops showing it.
+    fn answer(&mut self, approval: Approval, cx: &mut Context<Self>) {
+        let row = self.pending_row();
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        // Fails only if the turn no longer waits, and then there is nobody to tell.
+        let _ = pending.reply.send(approval);
+        if let Some(row) = row {
+            self.list.remeasure_items(row..row + 1);
+        }
+        cx.notify();
+    }
+
+    fn approve_call(&mut self, _: &ApproveCall, _: &mut Window, cx: &mut Context<Self>) {
+        self.answer(Approval::Allow, cx);
+    }
+
+    fn refuse_call(&mut self, _: &RefuseCall, _: &mut Window, cx: &mut Context<Self>) {
+        self.answer(Approval::Refuse, cx);
+    }
+
     /// The turn stays marked as running until the engine confirms that it ended.
     fn cancel_turn(&mut self, _: &CancelTurn, _: &mut Window, _: &mut Context<Self>) {
         if let Some(turn) = &self.turn {
@@ -156,6 +233,13 @@ impl ChatView {
 
     /// Returns the line below the message field.
     fn hint(&self) -> SharedString {
+        if self.pending.is_some() {
+            return format!(
+                "Allow this change? {} allows, Esc refuses.",
+                self.approve_key
+            )
+            .into();
+        }
         match (&self.state, &self.turn) {
             (State::Starting, _) => "Starting...".into(),
             (State::Stopped, _) => "Stopped. Fix the problem above and start Sisifus again.".into(),
@@ -183,6 +267,13 @@ impl ChatView {
             Item::Notice(text) => ("Session", text.clone(), theme.text_muted),
             Item::Error(text) => ("Error", text.clone(), theme.error),
         };
+        let proposal = self
+            .pending
+            .as_ref()
+            .filter(
+                |pending| matches!(item, Item::Tool { call_id, .. } if *call_id == pending.call_id),
+            )
+            .map(|pending| render_proposal(&pending.proposal, theme));
         div()
             .w_full()
             .px(theme.gap)
@@ -194,8 +285,41 @@ impl ChatView {
                     .child(label),
             )
             .child(div().text_color(color).child(text))
+            .children(proposal)
             .into_any_element()
     }
+}
+
+/// The summary and the lines of a proposed change. They are already safe to display.
+fn render_proposal(proposal: &Proposal, theme: &Theme) -> AnyElement {
+    let lines = proposal.lines.iter().map(|line| {
+        let (text, color) = match line {
+            ProposalLine::Removed(text) => (format!("- {text}"), theme.error),
+            ProposalLine::Added(text) => (format!("+ {text}"), theme.added),
+        };
+        div().text_color(color).child(text)
+    });
+    div()
+        .mt(theme.gap_small)
+        .p(theme.gap_small)
+        .rounded(theme.radius)
+        .bg(theme.surface)
+        .child(div().text_color(theme.text).child(proposal.summary.clone()))
+        .children(lines)
+        .into_any_element()
+}
+
+/// How to name the key that allows a change, read from its binding in the keymap: `secondary`
+/// is Cmd on macOS and Ctrl elsewhere, and GPUI resolves it when the keys are bound.
+fn approve_key(cx: &App) -> &'static str {
+    let keymap = cx.key_bindings();
+    let keymap = keymap.borrow();
+    let platform = keymap
+        .bindings_for_action(&ApproveCall)
+        .last()
+        .and_then(|binding| binding.keystrokes().first())
+        .is_some_and(|keystroke| keystroke.modifiers().platform);
+    if platform { "Cmd+Enter" } else { "Ctrl+Enter" }
 }
 
 /// What the window says when the session has no project root.
@@ -230,6 +354,8 @@ impl Render for ChatView {
             .key_context(CHAT_CONTEXT)
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::cancel_turn))
+            .on_action(cx.listener(Self::approve_call))
+            .on_action(cx.listener(Self::refuse_call))
             .size_full()
             .flex()
             .flex_col()
@@ -244,6 +370,10 @@ impl Render for ChatView {
             )
             .child(
                 div()
+                    // Between "Chat" and the text field, so that its keys win while it is set.
+                    .when(self.pending.is_some(), |panel| {
+                        panel.key_context(APPROVAL_CONTEXT)
+                    })
                     .flex()
                     .flex_col()
                     .gap(theme.gap_small)
@@ -266,7 +396,7 @@ mod tests {
     use std::{cell::Cell, rc::Rc};
 
     use gpui::{TestAppContext, VisualTestContext};
-    use sisifus_core::{TurnId, TurnOutcome};
+    use sisifus_core::{ToolCall, TurnId, TurnOutcome};
 
     use super::*;
     use crate::{app, engine::TurnRequest};
@@ -302,6 +432,53 @@ mod tests {
         fn send(&self, event: SessionEvent) {
             self.messages.send(EngineMessage::Event(event)).unwrap();
         }
+
+        /// Requests a call to `edit_file`, as the session does before it decides.
+        fn request(&self, id: &str) {
+            self.send(SessionEvent::ToolCallRequested {
+                turn_id: TURN,
+                call: ToolCall {
+                    id: ToolCallId::new(id),
+                    name: "edit_file".into(),
+                    arguments: Default::default(),
+                },
+            });
+        }
+
+        /// Asks about a change to the call `id`, as `WindowApprover` does. Returns where the
+        /// answer arrives.
+        fn ask(&self, id: &str) -> oneshot::Receiver<Approval> {
+            let (reply, answer) = oneshot::channel();
+            self.messages
+                .send(EngineMessage::Approval {
+                    call_id: ToolCallId::new(id),
+                    proposal: Proposal {
+                        path: "src/lib.rs".into(),
+                        summary: "Edit src/lib.rs at line 2".into(),
+                        lines: vec![
+                            ProposalLine::Removed("    42".into()),
+                            ProposalLine::Added("    43".into()),
+                        ],
+                    },
+                    reply,
+                })
+                .unwrap();
+            answer
+        }
+    }
+
+    /// Starts a turn whose model asks to change a file, and returns the turn and the answer.
+    fn ask_in_a_turn(
+        engine: &mut FakeEngine,
+        cx: &mut VisualTestContext,
+    ) -> (TurnRequest, oneshot::Receiver<Approval>) {
+        cx.simulate_input("edit it");
+        cx.simulate_keystrokes("enter");
+        let turn = engine.turns.try_recv().unwrap();
+        engine.request("call-1");
+        let answer = engine.ask("call-1");
+        settle(cx);
+        (turn, answer)
     }
 
     /// Lets the view receive what the engine sent.
@@ -522,5 +699,76 @@ mod tests {
             assert_eq!(chat.input.read(cx).text(), "hello");
             assert!(chat.turn.is_none());
         });
+    }
+
+    #[gpui::test]
+    fn a_proposal_appears_under_its_call_and_the_line_asks(cx: &mut TestAppContext) {
+        let (chat, mut engine, cx) = open(cx);
+        engine.request("call-0");
+        settle(cx);
+        let (_turn, _answer) = ask_in_a_turn(&mut engine, cx);
+
+        chat.read_with(cx, |chat, _| {
+            // The row of `call-1`, not the one of `call-0` before it.
+            assert_eq!(chat.pending_row(), Some(1));
+            let pending = chat.pending.as_ref().unwrap();
+            assert_eq!(pending.call_id, ToolCallId::new("call-1"));
+            assert_eq!(pending.proposal.summary, "Edit src/lib.rs at line 2");
+            let hint = chat.hint();
+            assert!(hint.starts_with("Allow this change? "), "{hint}");
+            assert!(hint.ends_with("+Enter allows, Esc refuses."), "{hint}");
+        });
+    }
+
+    #[gpui::test]
+    fn secondary_enter_allows_the_change(cx: &mut TestAppContext) {
+        let (chat, mut engine, cx) = open(cx);
+        let (turn, mut answer) = ask_in_a_turn(&mut engine, cx);
+
+        cx.simulate_keystrokes("secondary-enter");
+
+        assert_eq!(answer.try_recv(), Ok(Approval::Allow));
+        assert!(!turn.cancel.is_cancelled());
+        chat.read_with(cx, |chat, _| {
+            assert!(chat.pending.is_none());
+            assert_eq!(chat.hint(), "Running. Press Esc to cancel.");
+        });
+    }
+
+    #[gpui::test]
+    fn escape_refuses_the_change_and_a_second_escape_cancels_the_turn(cx: &mut TestAppContext) {
+        let (chat, mut engine, cx) = open(cx);
+        let (turn, mut answer) = ask_in_a_turn(&mut engine, cx);
+
+        cx.simulate_keystrokes("escape");
+        assert_eq!(answer.try_recv(), Ok(Approval::Refuse));
+        assert!(!turn.cancel.is_cancelled());
+        chat.read_with(cx, |chat, _| assert!(chat.pending.is_none()));
+
+        // With nothing pending, escape cancels the turn, as before.
+        cx.simulate_keystrokes("escape");
+        assert!(turn.cancel.is_cancelled());
+    }
+
+    #[gpui::test]
+    fn the_end_of_the_turn_clears_an_unanswered_proposal(cx: &mut TestAppContext) {
+        let (chat, mut engine, cx) = open(cx);
+        let (_turn, mut answer) = ask_in_a_turn(&mut engine, cx);
+
+        engine.send(SessionEvent::TurnFinished {
+            turn_id: TURN,
+            outcome: TurnOutcome::Cancelled,
+        });
+        settle(cx);
+
+        chat.read_with(cx, |chat, _| {
+            assert!(chat.pending.is_none());
+            assert!(chat.hint().starts_with("Ready"), "{}", chat.hint());
+        });
+        // Dropped without an answer, which the approver reads as a refusal.
+        assert_eq!(answer.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+        // The keys of the proposal are gone with it.
+        cx.simulate_keystrokes("secondary-enter");
+        chat.read_with(cx, |chat, _| assert!(chat.pending.is_none()));
     }
 }

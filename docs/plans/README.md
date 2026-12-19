@@ -4,9 +4,7 @@ A feature that takes more than one small pull request starts as a plan in this d
 written and reviewed before the code. Finding a wrong assumption in a page of text is cheaper
 than finding it in an implementation.
 
-- [0004: edit files, with the user's approval](0004-ask-before-writing.md)
-
-The next one is number 0005.
+There is no plan in progress. The next one is number 0005.
 
 ## Writing a plan
 
