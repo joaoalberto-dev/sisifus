@@ -161,5 +161,7 @@ has that name. A session without a project root gets no file tools.
 
 ## Logging
 
-All output uses `tracing`. `RUST_LOG` selects what is shown. A `turn` span carries the session
+All output uses `tracing`. `RUST_LOG` selects what is shown. The one exception is the prompt
+with which the CLI asks the user to approve a change: it is a question, not a log, and is written
+to stderr. A `turn` span carries the session
 and turn identifiers, and a `tool_call` span the call identifier and the name of the tool.
